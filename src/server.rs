@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use anyhow::Result;
 use itertools::Itertools;
@@ -25,8 +25,38 @@ use crate::{
     Config, SqlitePool, State,
 };
 
-pub static MIGRATOR: Migrator = sqlx::migrate!();
+pub static MIGRATOR: Migrator = {
+    let mut migrator = sqlx::migrate!();
+    migrator.ignore_missing = true;
+    migrator
+};
 const EVENT_CHANNEL_CAPACITY: usize = 4096;
+
+pub async fn run_migrations(db_pool: &SqlitePool) -> Result<()> {
+    MIGRATOR.run(db_pool).await?;
+
+    let known_versions: HashSet<i64> = MIGRATOR.iter().map(|m| m.version).collect();
+    let applied: Vec<(i64, String)> = sqlx::query_as(
+        "select version, description from _sqlx_migrations order by version asc",
+    )
+    .fetch_all(db_pool)
+    .await?;
+
+    let unknown: Vec<String> = applied
+        .into_iter()
+        .filter(|(version, _)| !known_versions.contains(version))
+        .map(|(version, description)| format!("{version} ({description})"))
+        .collect();
+
+    if !unknown.is_empty() {
+        tracing::warn!(
+            migrations = unknown.join(", ").as_str(),
+            "found previously applied migrations missing from this build; continuing with ignore_missing enabled"
+        );
+    }
+
+    Ok(())
+}
 
 pub fn create_random_str(len: usize) -> String {
     String::from_utf8(
@@ -79,7 +109,7 @@ pub async fn create_state(config_path: &Path, config: Arc<Config>) -> Result<Sta
 
     tracing::info!(dsn = dsn.as_str(), "open sqlite db.");
     let db_pool = SqlitePool::connect(&dsn).await?;
-    MIGRATOR.run(&db_pool).await?;
+    run_migrations(&db_pool).await?;
 
     // open message db
     tracing::info!(
@@ -375,5 +405,39 @@ mod tests {
         let url = format!("https://localhost:{}/health", port);
         let resp = client.get(url).send().await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_run_migrations_ignores_newer_applied_migrations() {
+        let tempdir = tempfile::TempDir::new().unwrap();
+        let db_dir = tempdir.path().join("db");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let dsn = format!("sqlite:{}", db_dir.join("db.sqlite").display());
+        sqlx::Sqlite::create_database(&dsn).await.unwrap();
+        let db_pool = SqlitePool::connect(&dsn).await.unwrap();
+
+        run_migrations(&db_pool).await.unwrap();
+
+        sqlx::query(
+            "insert into _sqlx_migrations (version, description, success, checksum, execution_time) values (?, ?, 1, ?, 1)",
+        )
+        .bind(20230330074234_i64)
+        .bind("newer upstream migration")
+        .bind(&[0_u8][..])
+        .execute(&db_pool)
+        .await
+        .unwrap();
+
+        // Re-running migrations should succeed and preserve the newer migration record.
+        run_migrations(&db_pool).await.unwrap();
+
+        let (count,): (i64,) = sqlx::query_as(
+            "select count(*) from _sqlx_migrations where version = ?",
+        )
+        .bind(20230330074234_i64)
+        .fetch_one(&db_pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
     }
 }
