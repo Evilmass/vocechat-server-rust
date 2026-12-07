@@ -40,7 +40,14 @@ impl DynamicConfig for FcmConfig {
     }
 
     fn create_instance(self, config: &Config) -> Self::Instance {
-        if self.use_official {
+        let has_official = !config.offical_fcm_config.project_id.trim().is_empty()
+            && !config.offical_fcm_config.private_key.trim().is_empty()
+            && !config.offical_fcm_config.client_email.trim().is_empty();
+        let has_custom = !self.project_id.trim().is_empty()
+            && !self.private_key.trim().is_empty()
+            && !self.client_email.trim().is_empty();
+
+        if self.use_official && (has_official || !has_custom) {
             FcmClient::new(ApplicationCredentials {
                 project_id: config.offical_fcm_config.project_id.clone(),
                 private_key: config.offical_fcm_config.private_key.clone(),
@@ -85,6 +92,7 @@ impl ApiAdminFirebase {
                 config: config.0.config,
             })
             .await?;
+        state.invalid_device_tokens.lock().clear();
         Ok(())
     }
 

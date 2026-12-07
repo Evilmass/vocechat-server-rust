@@ -811,7 +811,14 @@ pub async fn send_message(state: &State, mut payload: ChatMessagePayload) -> poe
                             target_user
                                 .devices
                                 .values()
-                                .filter_map(|device| device.device_token.clone())
+                                .filter_map(|device| {
+                                    device
+                                        .device_token
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|t| !t.is_empty())
+                                        .map(ToString::to_string)
+                                })
                                 .collect_vec()
                         } else {
                             vec![]
@@ -890,11 +897,14 @@ pub async fn send_message(state: &State, mut payload: ChatMessagePayload) -> poe
                                 }
 
                                 if mentions.contains(uid) || !user.is_group_muted(gid) {
-                                    Some(
-                                        user.devices
-                                            .values()
-                                            .filter_map(|device| device.device_token.clone()),
-                                    )
+                                    Some(user.devices.values().filter_map(|device| {
+                                        device
+                                            .device_token
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|t| !t.is_empty())
+                                            .map(ToString::to_string)
+                                    }))
                                 } else {
                                     None
                                 }
@@ -948,7 +958,16 @@ async fn send_notify(
     if !notify_tokens.is_empty() {
         let fut = async move {
             if let Some(fcm_client) = state.get_dynamic_config_instance::<FcmConfig>().await {
+                if !fcm_client.is_configured() {
+                    tracing::warn!("skipping FCM push: Firebase credentials are not configured");
+                    return;
+                }
+
                 for token in notify_tokens {
+                    if token.trim().is_empty() {
+                        continue;
+                    }
+
                     if state.invalid_device_tokens.lock().contains(&token) {
                         continue;
                     }
@@ -963,16 +982,24 @@ async fn send_notify(
                         "send notify"
                     );
                     if let Err(err) = fcm_client.send(&token, &title, &message, &data).await {
-                        if let Some(req_err) = err.downcast_ref::<reqwest::Error>() {
-                            if let Some(StatusCode::BAD_REQUEST) = req_err.status() {
-                                state.invalid_device_tokens.lock().insert(token);
-                                continue;
-                            }
+                        if err
+                            .downcast_ref::<rc_fcm::FcmError>()
+                            .map(|fcm_err| fcm_err.is_invalid_token())
+                            .unwrap_or(false)
+                        {
+                            tracing::warn!(
+                                device_token = token.as_str(),
+                                error = %err,
+                                "device token is invalid/unregistered, skipping future notifications"
+                            );
+                            state.invalid_device_tokens.lock().insert(token);
+                            continue;
                         }
 
                         tracing::error!(
                             device_token = token.as_str(),
-                            error = %err, "failed to send notify with firebase",
+                            error = %err,
+                            "failed to send notify with firebase",
                         );
                     }
                 }

@@ -1335,21 +1335,41 @@ impl ApiToken {
             None => return Err(Error::from_status(StatusCode::NOT_FOUND)),
         };
 
-        // update sqlite
-        let sql = "update device set device_token = ?, updated_at = ? where uid = ? and device = ?";
+        let device_token = req
+            .0
+            .device_token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+
+        // update sqlite (upsert so device_token is persisted even if the device row was missing)
+        let sql = r#"
+        insert into device (uid, device, device_token, updated_at) values (?, ?, ?, ?)
+            on conflict (uid, device) do update set device_token = excluded.device_token, updated_at = excluded.updated_at
+        "#;
         sqlx::query(sql)
-            .bind(&req.device_token)
-            .bind(DateTime::now())
             .bind(token.uid)
             .bind(&token.device)
+            .bind(&device_token)
+            .bind(DateTime::now())
             .execute(&state.db_pool)
             .await
             .map_err(InternalServerError)?;
 
-        // update cache
-        if let Some(cache_device) = cached_user.devices.get_mut(&token.device) {
-            cache_device.device_token = req.0.device_token;
+        if let Some(ref device_token) = device_token {
+            state.invalid_device_tokens.lock().remove(device_token);
         }
+
+        // update cache
+        cached_user
+            .devices
+            .entry(token.device.clone())
+            .and_modify(|cache_device| {
+                cache_device.device_token = device_token.clone();
+            })
+            .or_insert_with(|| CacheDevice {
+                device_token,
+                sender: None,
+            });
 
         Ok(())
     }
@@ -1401,6 +1421,8 @@ pub async fn do_login(
     .await
     .map_err(InternalServerError)?;
 
+    let device_token = device_token.map(str::trim).filter(|t| !t.is_empty());
+
     // update device token
     sqlx::query(
         r#"
@@ -1416,6 +1438,10 @@ pub async fn do_login(
     .map_err(InternalServerError)?;
 
     tx.commit().await.map_err(InternalServerError)?;
+
+    if let Some(device_token) = device_token {
+        state.invalid_device_tokens.lock().remove(device_token);
+    }
 
     cached_user
         .devices

@@ -1487,6 +1487,15 @@ impl ApiUser {
             None => return Err(Error::from_status(StatusCode::UNAUTHORIZED)),
         };
 
+        let fcm_token = {
+            let trimmed = fcm_token.0.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
+
         // update device token
         sqlx::query(
             r#"
@@ -1496,19 +1505,23 @@ impl ApiUser {
         )
         .bind(uid)
         .bind(&device.0)
-        .bind(&fcm_token.0)
+        .bind(&fcm_token)
         .execute(&state.db_pool)
         .await
         .map_err(InternalServerError)?;
+
+        if let Some(ref fcm_token) = fcm_token {
+            state.invalid_device_tokens.lock().remove(fcm_token);
+        }
 
         cached_user
             .devices
             .entry(device.to_string())
             .and_modify(|device| {
-                device.device_token = Some(fcm_token.0.clone());
+                device.device_token = fcm_token.clone();
             })
             .or_insert_with(|| CacheDevice {
-                device_token: Some(fcm_token.0),
+                device_token: fcm_token,
                 sender: None,
             });
 

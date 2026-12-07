@@ -7,14 +7,19 @@ use crate::ApplicationCredentials;
 
 const GOOGLE_RS256_HEAD: &str = r#"{"alg":"RS256","typ":"JWT"}"#;
 
-/// Encodes s as Base64
+/// Encodes s as Base64URL without padding (RFC 7515).
 fn append_base64<T: AsRef<[u8]> + ?Sized>(s: &T, out: &mut String) {
-    base64::encode_config_buf(s, base64::URL_SAFE, out)
+    base64::encode_config_buf(s, base64::URL_SAFE_NO_PAD, out)
 }
 
 /// Decode a PKCS8 formatted RSA key.
 fn decode_rsa_key(pem_pkcs8: &str) -> Result<PrivateKey> {
-    let mut private_keys = rustls_pemfile::pkcs8_private_keys(&mut pem_pkcs8.as_bytes())?;
+    let normalized = if !pem_pkcs8.contains('\n') && pem_pkcs8.contains("\\n") {
+        std::borrow::Cow::Owned(pem_pkcs8.replace("\\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(pem_pkcs8)
+    };
+    let mut private_keys = rustls_pemfile::pkcs8_private_keys(&mut normalized.as_bytes())?;
     anyhow::ensure!(!private_keys.is_empty(), "Not enough private keys in PEM");
     Ok(PrivateKey(private_keys.remove(0)))
 }
@@ -27,6 +32,7 @@ pub(crate) struct Claims<'a> {
     aud: &'a str,
     exp: i64,
     iat: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     subject: Option<&'a str>,
     scope: String,
 }

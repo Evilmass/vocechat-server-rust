@@ -43,10 +43,10 @@ use crate::{
 struct EnvironmentVars {
     data_dir: Option<PathBuf>,
 
-    fcm_project_id: String,
-    fcm_private_key: String,
-    fcm_client_email: String,
-    token_uri: String,
+    fcm_project_id: Option<String>,
+    fcm_private_key: Option<String>,
+    fcm_client_email: Option<String>,
+    token_uri: Option<String>,
 }
 
 impl EnvironmentVars {
@@ -55,10 +55,18 @@ impl EnvironmentVars {
             config.system.data_dir = data_dir;
         }
 
-        config.offical_fcm_config.project_id = self.fcm_project_id;
-        config.offical_fcm_config.private_key = self.fcm_private_key;
-        config.offical_fcm_config.client_email = self.fcm_client_email;
-        config.offical_fcm_config.token_uri = self.token_uri;
+        if let Some(project_id) = self.fcm_project_id {
+            config.offical_fcm_config.project_id = project_id;
+        }
+        if let Some(private_key) = self.fcm_private_key {
+            config.offical_fcm_config.private_key = private_key;
+        }
+        if let Some(client_email) = self.fcm_client_email {
+            config.offical_fcm_config.client_email = client_email;
+        }
+        if let Some(token_uri) = self.token_uri {
+            config.offical_fcm_config.token_uri = token_uri;
+        }
 
         config
     }
