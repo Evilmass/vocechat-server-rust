@@ -32,9 +32,9 @@ pub static MIGRATOR: Migrator = {
 };
 const EVENT_CHANNEL_CAPACITY: usize = 4096;
 const DEFAULT_REGISTER_BY_EMAIL_TEMPLATE: &str =
-    include_str!("../config/templates/register_by_email.html");
+    include_str!("templates/register_by_email.html");
 const DEFAULT_LOGIN_BY_EMAIL_TEMPLATE: &str =
-    include_str!("../config/templates/login_by_email.html");
+    include_str!("templates/login_by_email.html");
 
 pub async fn run_migrations(db_pool: &SqlitePool) -> Result<()> {
     MIGRATOR.run(db_pool).await?;
