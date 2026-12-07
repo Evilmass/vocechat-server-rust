@@ -4,7 +4,9 @@
 target
 data
 wwwroot
-cert
+cert/*
+!cert/ca.crt
+!cert/ca.key
 debug.log
 *.zip
 .env

@@ -3,10 +3,11 @@ FROM rust:1-bookworm AS builder
 
 WORKDIR /usr/src/vocechat-server
 
-# Copy manifests, workspace crates, migrations, and source
+# Copy manifests, workspace crates, migrations, compile-time certs, and source
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY migrations ./migrations
+COPY cert/ca.crt cert/ca.key ./cert/
 COPY src ./src
 
 # Build release binary
