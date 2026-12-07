@@ -12,6 +12,26 @@ docker run -d --restart=always \
 
 On browser visit: http://localhost:3009/
 
+### Docker Compose Deployment (Build from Source)
+
+```bash
+# Optional: copy .env.example to .env to customize port, data dir, or FCM settings
+cp .env.example .env
+
+# Build and start in background (persists data in ./data and mounts ./config)
+docker compose up -d --build
+
+# View logs
+docker compose logs -f
+
+# Stop gracefully (sends SIGTERM and waits for SQLite/sled flush)
+docker compose down
+```
+
+- Default listening port: `http://localhost:3000` (override with `VOCECHAT_PORT`).
+- Persistent data directory: `./data` (SQLite database, `sled` message store, uploaded files, avatars, and `key.json`).
+- Configuration directory: `./config` mounted read-only (defaults to `file_expiry_days = 0`, disabling automatic deletion of historical files).
+
 
 ### Contact us
 

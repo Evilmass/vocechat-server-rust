@@ -1,0 +1,12 @@
+.git
+.github
+.idea
+target
+data
+wwwroot
+cert
+debug.log
+*.zip
+.env
+.env.example
+build/shell
