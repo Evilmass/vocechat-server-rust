@@ -6,6 +6,8 @@ data_dir = "./data"
 token_expiry_seconds = 300
 refresh_token_expiry_seconds = 604800
 # magic_token_expiry_seconds = 600
+# Number of days before uploaded files/thumbnails expire. 0 disables automatic deletion.
+file_expiry_days = 0
 
 [network]
 bind = "0.0.0.0:3000"

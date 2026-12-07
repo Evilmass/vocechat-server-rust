@@ -77,7 +77,7 @@ const fn default_upload_timeout_seconds() -> i64 {
 }
 
 const fn default_file_expiry_days() -> i64 {
-    30 * 3
+    0
 }
 
 const fn default_max_favorite_archives() -> usize {

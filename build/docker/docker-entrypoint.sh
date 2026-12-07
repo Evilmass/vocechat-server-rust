@@ -21,20 +21,17 @@
 #fi
 
 cd /home/vocechat-server/
-cmd="./vocechat-server"
-if test $# -gt 0; then
-  case "$1" in
-      *.toml)
-        cmd="./vocechat-server $@"
-        break
-        ;;
-      --*)
-        cmd="./vocechat-server $@"
-        break
-        ;;
-      *) cmd="$@";;
-  esac
+if test $# -eq 0; then
+  echo "./vocechat-server"
+  exec ./vocechat-server
 fi
-echo $cmd
-$cmd
-# exec "$cmd"
+case "$1" in
+    *.toml|--*)
+      echo "./vocechat-server $*"
+      exec ./vocechat-server "$@"
+      ;;
+    *)
+      echo "$*"
+      exec "$@"
+      ;;
+esac

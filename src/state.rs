@@ -403,6 +403,7 @@ pub struct State {
     pub pending_oidc: Arc<Mutex<HashMap<String, OAuth2State>>>,
     pub msg_updated_channel: Arc<mpsc::UnboundedSender<i64>>,
     pub invalid_device_tokens: Arc<parking_lot::Mutex<HashSet<String>>>,
+    pub send_msg_lock: Arc<parking_lot::Mutex<()>>,
 }
 
 impl State {
@@ -600,9 +601,21 @@ impl State {
         >(sql)
         .fetch(db);
         while let Some(res) = stream.next().await {
+            let (
+                gid,
+                name,
+                description,
+                owner,
+                is_public,
+                created_at,
+                updated_at,
+                avatar_updated_at,
+            ) = res?;
+
             // load pinned messages
             let sql = "select mid, created_by, created_at from pinned_message where gid = ?";
             let ids = sqlx::query_as::<_, (i64, i64, DateTime)>(sql)
+                .bind(gid)
                 .fetch_all(db)
                 .await?;
             let mut pinned_messages = Vec::new();
@@ -620,16 +633,6 @@ impl State {
 
             pinned_messages.sort_by(|a, b| a.created_at.cmp(&b.created_at));
 
-            let (
-                gid,
-                name,
-                description,
-                owner,
-                is_public,
-                created_at,
-                updated_at,
-                avatar_updated_at,
-            ) = res?;
             groups.insert(
                 gid,
                 CacheGroup {
@@ -926,22 +929,14 @@ impl State {
     }
 
     pub fn clean_files(&self) {
+        let expiry_days = self.config.system.file_expiry_days;
+        if expiry_days <= 0 {
+            return;
+        }
         let now = Utc::now().date_naive();
-        clean_file_dir(
-            now,
-            &self.config.system.thumbnail_dir(),
-            self.config.system.file_expiry_days,
-        );
-        clean_file_dir(
-            now,
-            &self.config.system.file_dir(),
-            self.config.system.file_expiry_days,
-        );
-        clean_file_dir(
-            now,
-            &self.config.system.archive_msg_dir(),
-            self.config.system.file_expiry_days,
-        );
+        clean_file_dir(now, &self.config.system.thumbnail_dir(), expiry_days);
+        clean_file_dir(now, &self.config.system.file_dir(), expiry_days);
+        clean_file_dir(now, &self.config.system.archive_msg_dir(), expiry_days);
     }
 
     pub fn save_avatar(&self, uid: i64, data: &[u8]) -> poem::Result<()> {
@@ -1320,6 +1315,10 @@ pub async fn get_frontend_url(state: &State, req: &Request) -> String {
 }
 
 fn clean_file_dir(now: NaiveDate, path: &Path, expiry_days: i64) {
+    if expiry_days <= 0 {
+        return;
+    }
+
     let mut remove_dirs = Vec::new();
     let mut iter = WalkDir::new(path).into_iter();
 
@@ -1361,7 +1360,18 @@ pub(crate) async fn forward_chat_messages_to_webhook(state: State) {
     let client = Client::new();
     let mut rx = state.event_sender.subscribe();
 
-    while let Ok(event) = rx.recv().await {
+    loop {
+        let event = match rx.recv().await {
+            Ok(event) => event,
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                tracing::warn!(
+                    skipped = skipped,
+                    "webhook forwarder lagged behind broadcast channel"
+                );
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        };
         if let BroadcastEvent::Chat { targets, message } = &*event {
             if !matches!(
                 &message.payload.detail,
@@ -1612,5 +1622,71 @@ mod tests {
                 (20220108, true),
             ],
         );
+
+        // expiry_days <= 0 disables automatic file deletion
+        clean_file_dir(
+            NaiveDate::from_ymd_opt(2099, 1, 1).unwrap(),
+            path.path(),
+            0,
+        );
+        clean_file_dir(
+            NaiveDate::from_ymd_opt(2099, 1, 1).unwrap(),
+            path.path(),
+            -1,
+        );
+        check_dirs(
+            path.path(),
+            &[
+                (20220105, true),
+                (20220106, true),
+                (20220107, true),
+                (20220108, true),
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn test_load_groups_cache_preserves_pinned_messages() {
+        let server = TestServer::new().await;
+        let admin_token = server.login_admin().await;
+
+        let resp = server
+            .post("/api/group")
+            .header("X-API-Key", &admin_token)
+            .body_json(&json!({
+                "name": "pin-test",
+                "is_public": true
+            }))
+            .send()
+            .await;
+        resp.assert_status_is_ok();
+        let gid = resp.json().await.value().object().get("gid").i64();
+
+        let resp = server
+            .post(format!("/api/group/{}/send", gid))
+            .header("X-API-Key", &admin_token)
+            .content_type("text/plain")
+            .body("important pinned msg")
+            .send()
+            .await;
+        resp.assert_status_is_ok();
+        let mid = resp.json().await.value().i64();
+
+        let resp = server
+            .post(format!("/api/group/{}/pin", gid))
+            .header("X-API-Key", &admin_token)
+            .body_json(&json!({ "mid": mid }))
+            .send()
+            .await;
+        resp.assert_status_is_ok();
+
+        // Simulate server restart by reloading groups cache from SQLite + MsgDb
+        let reloaded = State::load_groups_cache(&server.state().msg_db, &server.state().db_pool)
+            .await
+            .unwrap();
+        let group = reloaded.get(&gid).expect("reloaded group should exist");
+        assert_eq!(group.pinned_messages.len(), 1);
+        assert_eq!(group.pinned_messages[0].mid, mid);
+        assert_eq!(group.pinned_messages[0].content.content, "important pinned msg");
     }
 }

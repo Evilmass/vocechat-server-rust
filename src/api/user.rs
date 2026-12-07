@@ -960,8 +960,8 @@ impl ApiUser {
         let receiver = state.event_sender.subscribe();
         let users_log_msg = fetch_user_log(&cache, &state.db_pool, users_version.0).await?;
         let users_state_msg = get_users_state(&cache, uid);
-        let newest_messages = fetch_newest_messages(&cache, &state.msg_db, uid, after_mid.0)?;
-        let push_start_id = newest_messages.last().map(|msg| msg.mid);
+        let (newest_messages, push_start_id) =
+            fetch_newest_messages(&cache, &state.msg_db, uid, after_mid.0)?;
         let messages = users_log_msg
             .into_iter()
             .chain(Some(Message::UsersState(users_state_msg)))
@@ -1730,21 +1730,77 @@ fn fetch_newest_messages(
     msg_db: &MsgDb,
     uid: i64,
     after_mid: Option<i64>,
-) -> Result<Vec<ChatMessage>> {
-    Ok(msg_db
-        .messages()
-        .fetch_user_messages_after(uid, after_mid, MAX_NEWEST_MESSAGES)
-        .map_err(InternalServerError)?
-        .into_iter()
-        .filter_map(|(id, data)| {
-            Some(id).zip(serde_json::from_slice::<ChatMessagePayload>(&data).ok())
-        })
-        .map(|(id, payload)| ChatMessage { mid: id, payload })
-        .filter(|msg| match &msg.payload.target {
-            MessageTarget::User(MessageTargetUser { .. }) => true,
-            MessageTarget::Group(MessageTargetGroup { gid }) => cache.groups.contains_key(gid),
-        })
-        .collect::<Vec<_>>())
+) -> Result<(Vec<ChatMessage>, Option<i64>)> {
+    fetch_newest_messages_with_limit(cache, msg_db, uid, after_mid, MAX_NEWEST_MESSAGES)
+}
+
+fn fetch_newest_messages_with_limit(
+    cache: &Cache,
+    msg_db: &MsgDb,
+    uid: i64,
+    after_mid: Option<i64>,
+    batch_limit: usize,
+) -> Result<(Vec<ChatMessage>, Option<i64>)> {
+    let is_group_valid = |msg: &ChatMessage| match &msg.payload.target {
+        MessageTarget::User(MessageTargetUser { .. }) => true,
+        MessageTarget::Group(MessageTargetGroup { gid }) => cache.groups.contains_key(gid),
+    };
+
+    match after_mid {
+        Some(after) if after > 0 => {
+            // Incremental reconnect sync: page forward in ascending mid order
+            // so clients never suffer a permanent middle gap when > batch_limit
+            // events occur while offline.
+            let mut cursor = after;
+            let mut result = Vec::new();
+            let mut last_raw_mid = None;
+
+            loop {
+                let batch = msg_db
+                    .messages()
+                    .fetch_user_messages_after_forward(uid, cursor, batch_limit)
+                    .map_err(InternalServerError)?;
+                let batch_len = batch.len();
+                if let Some((last_id, _)) = batch.last() {
+                    cursor = *last_id;
+                    last_raw_mid = Some(*last_id);
+                }
+
+                for (id, data) in batch {
+                    if let Ok(payload) = serde_json::from_slice::<ChatMessagePayload>(&data) {
+                        let msg = ChatMessage { mid: id, payload };
+                        if is_group_valid(&msg) {
+                            result.push(msg);
+                        }
+                    }
+                }
+
+                if batch_len < batch_limit {
+                    break;
+                }
+            }
+
+            Ok((result, last_raw_mid.or(Some(after))))
+        }
+        _ => {
+            // Fresh client sync: return the newest window; older history is
+            // loaded on demand via `/history`.
+            let raw = msg_db
+                .messages()
+                .fetch_user_messages_after(uid, after_mid, batch_limit)
+                .map_err(InternalServerError)?;
+            let last_raw_mid = raw.last().map(|(id, _)| *id);
+            let msgs = raw
+                .into_iter()
+                .filter_map(|(id, data)| {
+                    Some(id).zip(serde_json::from_slice::<ChatMessagePayload>(&data).ok())
+                })
+                .map(|(id, payload)| ChatMessage { mid: id, payload })
+                .filter(is_group_valid)
+                .collect::<Vec<_>>();
+            Ok((msgs, last_raw_mid))
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1969,6 +2025,49 @@ mod tests {
         detail
             .get("content")
             .assert_string(&format!("hello, {}", 11));
+    }
+
+    #[tokio::test]
+    async fn test_incremental_sync_no_middle_gap() {
+        let server = TestServer::new().await;
+        let admin_token = server.login_admin().await;
+        server.create_user(&admin_token, "user1@voce.chat").await;
+        let token1 = server.login("user1@voce.chat").await;
+
+        let mut mids = Vec::new();
+        for i in 0..18 {
+            let mid = server
+                .send_text_to_user(&token1, 1, format!("msg-{}", i))
+                .await;
+            mids.push(mid);
+        }
+
+        let cache = server.state().cache.read().await;
+
+        // Fresh sync (after_mid = None) returns newest batch_limit items
+        let (fresh_msgs, fresh_last) =
+            super::fetch_newest_messages_with_limit(&cache, &server.state().msg_db, 1, None, 5)
+                .unwrap();
+        assert_eq!(
+            fresh_msgs.iter().map(|m| m.mid).collect::<Vec<_>>(),
+            mids[13..].to_vec()
+        );
+        assert_eq!(fresh_last, Some(*mids.last().unwrap()));
+
+        // Incremental sync (after_mid > 0) must deliver ALL missed messages even when > batch_limit
+        let (inc_msgs, inc_last) = super::fetch_newest_messages_with_limit(
+            &cache,
+            &server.state().msg_db,
+            1,
+            Some(mids[2]),
+            5,
+        )
+        .unwrap();
+        assert_eq!(
+            inc_msgs.iter().map(|m| m.mid).collect::<Vec<_>>(),
+            mids[3..].to_vec()
+        );
+        assert_eq!(inc_last, Some(*mids.last().unwrap()));
     }
 
     #[tokio::test]

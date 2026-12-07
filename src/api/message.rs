@@ -641,6 +641,10 @@ fn internal_send_message(
     target: InternalSendMessageTarget,
     payload: ChatMessagePayload,
 ) -> poem::Result<i64> {
+    // Serialize mid allocation, msg_db persistence, and broadcast emission so
+    // concurrent send_message calls can never deliver higher mids before lower mids.
+    let _send_guard = state.send_msg_lock.lock();
+
     let (msg_id, targets) = match target {
         InternalSendMessageTarget::Group { gid, targets } => {
             // send message to group

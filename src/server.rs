@@ -26,6 +26,7 @@ use crate::{
 };
 
 pub static MIGRATOR: Migrator = sqlx::migrate!();
+const EVENT_CHANNEL_CAPACITY: usize = 4096;
 
 pub fn create_random_str(len: usize) -> String {
     String::from_utf8(
@@ -112,11 +113,12 @@ pub async fn create_state(config_path: &Path, config: Arc<Config>) -> Result<Sta
             users,
             codes: Default::default(),
         })),
-        event_sender: Arc::new(broadcast::channel(128).0),
+        event_sender: Arc::new(broadcast::channel(EVENT_CHANNEL_CAPACITY).0),
         templates: Arc::new(templates),
         pending_oidc: Default::default(),
         msg_updated_channel: Arc::new(msg_updated_tx),
         invalid_device_tokens: Default::default(),
+        send_msg_lock: Default::default(),
     };
 
     // load dynamic config

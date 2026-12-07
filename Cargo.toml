@@ -35,6 +35,7 @@ serde = { version = "1.0.132", features = ["derive"] }
 tokio = { version = "1.17.0", features = [
     "macros",
     "rt-multi-thread",
+    "signal",
     "sync",
     "fs",
     "time",

@@ -15,6 +15,7 @@ pub struct MsgDb {
 impl Drop for MsgDb {
     fn drop(&mut self) {
         self.msg_sequence.lock().release(&self.db);
+        let _ = self.db.flush();
     }
 }
 
@@ -25,8 +26,17 @@ impl MsgDb {
         Ok(Self { db, msg_sequence })
     }
 
+    pub fn flush(&self) -> Result<usize> {
+        Ok(self.db.flush()?)
+    }
+
+    pub fn shutdown(&self) -> Result<usize> {
+        self.msg_sequence.lock().release(&self.db);
+        Ok(self.db.flush()?)
+    }
+
     #[inline]
-    pub fn messages(&self) -> Messages {
+    pub fn messages(&self) -> Messages<'_> {
         Messages { db: self }
     }
 

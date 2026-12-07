@@ -7,7 +7,7 @@ PWD=`pwd`
 WORKDIR=""
 
 cd $WORKDIR
-mkdir data/wwwroot
+mkdir -p data/wwwroot
 case "$1" in
   start)
     echo -n "Starting vocechat-server:"
@@ -16,7 +16,18 @@ case "$1" in
     ;;
   stop)
     echo -n "Shutting down vocechat-server:"
-    kill `pidof vocechat-server` 2>&1
+    PIDS=`pidof vocechat-server`
+    if [ -n "$PIDS" ]; then
+      kill -TERM $PIDS 2>&1
+      i=0
+      while [ $i -lt 15 ]; do
+        if ! pidof vocechat-server >/dev/null 2>&1; then
+          break
+        fi
+        sleep 1
+        i=$((i + 1))
+      done
+    fi
     echo -e "\033[32m [OK] \033[0m"
     RETVAL=$?
     ;;

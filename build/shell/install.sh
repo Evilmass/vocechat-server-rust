@@ -155,8 +155,8 @@ check_env
 input_writable_dir
 
 cd $WORK_DIR
-if test -d $WORK_DIR/data/db; then
-  rm -rf $WORK_DIR/data
+if test -d "$WORK_DIR/data/db"; then
+  echo "Existing data directory detected at $WORK_DIR/data; preserving existing data."
 fi
 
 input_domain

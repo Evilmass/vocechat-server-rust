@@ -18,6 +18,7 @@ impl Sequence {
 
     pub(crate) fn release(&self, db: &Db) {
         let _ = db.insert(key_sequence(self.ty), &self.next.to_be_bytes());
+        let _ = db.flush();
     }
 
     fn update_sequence_lease(ty: u8, db: &Db) -> Result<(i64, i64)> {
@@ -30,6 +31,7 @@ impl Sequence {
         };
         let leased = next + SEQUENCE_BANDWIDTH;
         db.insert(key, &leased.to_be_bytes())?;
+        db.flush()?;
         Ok((next, leased))
     }
 

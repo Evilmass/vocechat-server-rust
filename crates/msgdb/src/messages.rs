@@ -25,6 +25,7 @@ impl<'a> Messages<'a> {
         }
         batch.insert(&key_group_msg(gid, id), msg);
         self.db.db.apply_batch(batch)?;
+        self.db.db.flush()?;
         Ok(id)
     }
 
@@ -37,6 +38,7 @@ impl<'a> Messages<'a> {
         }
         batch.insert(&key_dm_msg(from_uid, to_uid, id), msg);
         self.db.db.apply_batch(batch)?;
+        self.db.db.flush()?;
         Ok(id)
     }
 
@@ -46,7 +48,10 @@ impl<'a> Messages<'a> {
         after: Option<i64>,
         limit: usize,
     ) -> Result<Vec<(i64, Vec<u8>)>> {
-        let after_id = after.map(|id| id + 1).unwrap_or_default();
+        let after_id = after.map(|id| id.saturating_add(1).max(0)).unwrap_or(0);
+        if after_id == i64::MAX {
+            return Ok(Vec::new());
+        }
         let iter = self
             .db
             .db
@@ -72,6 +77,42 @@ impl<'a> Messages<'a> {
         Ok(msgs)
     }
 
+    /// Fetch user messages strictly after `after` in ascending `mid` order,
+    /// returning at most `limit` entries so incremental sync can page forward
+    /// without skipping middle ranges.
+    pub fn fetch_user_messages_after_forward(
+        &self,
+        uid: i64,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, Vec<u8>)>> {
+        let after_id = after.saturating_add(1).max(0);
+        if after_id == i64::MAX {
+            return Ok(Vec::new());
+        }
+        let iter = self
+            .db
+            .db
+            .range(key_user_msg(uid, after_id)..key_user_msg(uid, i64::MAX));
+        let mut msgs = Vec::new();
+
+        for item in iter.take(limit) {
+            let (key, value) = item?;
+            let (current_uid, msg_id) = match decode_key_user_msg(&key) {
+                Some(res) => res,
+                None => break,
+            };
+
+            if current_uid != uid {
+                break;
+            }
+
+            msgs.push((msg_id, value.to_vec()));
+        }
+
+        Ok(msgs)
+    }
+
     pub fn fetch_dm_messages_before(
         &self,
         from_uid: i64,
@@ -80,6 +121,9 @@ impl<'a> Messages<'a> {
         limit: usize,
     ) -> Result<Vec<(i64, Vec<u8>)>> {
         let before_id = before.unwrap_or(i64::MAX);
+        if before_id <= 0 {
+            return Ok(Vec::new());
+        }
         let iter = self
             .db
             .db
@@ -113,6 +157,9 @@ impl<'a> Messages<'a> {
         limit: usize,
     ) -> Result<Vec<(i64, Vec<u8>)>> {
         let before_id = before.unwrap_or(i64::MAX);
+        if before_id <= 0 {
+            return Ok(Vec::new());
+        }
         let iter = self
             .db
             .db
@@ -141,6 +188,7 @@ impl<'a> Messages<'a> {
 
     pub fn insert_merged_msg(&self, mid: i64, msg: &[u8]) -> Result<()> {
         self.db.db.insert(key_merged_msg(mid), msg)?;
+        self.db.db.flush()?;
         Ok(())
     }
 
@@ -148,11 +196,13 @@ impl<'a> Messages<'a> {
         self.db
             .db
             .update_and_fetch(key_merged_msg(mid), |data| data.map(&mut f))?;
+        self.db.db.flush()?;
         Ok(())
     }
 
     pub fn remove_merged_msg(&self, mid: i64) -> Result<()> {
         self.db.db.remove(key_merged_msg(mid))?;
+        self.db.db.flush()?;
         Ok(())
     }
 
@@ -235,4 +285,62 @@ fn decode_key_dm_msg(data: &[u8]) -> Option<(i64, i64, i64)> {
     let to_uid = i64::from_be_bytes(data[8..16].try_into().unwrap());
     let msg_id = i64::from_be_bytes(data[16..24].try_into().unwrap());
     Some((from_uid, to_uid, msg_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_forward_catchup_and_reopen_durability() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let mids = {
+            let db = MsgDb::open(dir.path()).unwrap();
+            let mut mids = Vec::new();
+            for i in 0..15 {
+                let mid = db
+                    .messages()
+                    .send_to_dm(1, 2, format!("msg-{}", i).as_bytes())
+                    .unwrap();
+                mids.push(mid);
+            }
+            db.shutdown().unwrap();
+            mids
+        };
+
+        // Reopen and verify all messages persisted and sequence continues monotonically
+        let db = MsgDb::open(dir.path()).unwrap();
+        let next_mid = db.messages().send_to_dm(1, 2, b"after-reopen").unwrap();
+        assert!(next_mid > *mids.last().unwrap());
+
+        // Forward incremental catch-up with small batch size should not skip middle items
+        let mut cursor = mids[2];
+        let mut collected = Vec::new();
+        loop {
+            let batch = db
+                .messages()
+                .fetch_user_messages_after_forward(1, cursor, 4)
+                .unwrap();
+            let len = batch.len();
+            if let Some((last_id, _)) = batch.last() {
+                cursor = *last_id;
+            }
+            collected.extend(batch.into_iter().map(|(id, _)| id));
+            if len < 4 {
+                break;
+            }
+        }
+        let mut expected = mids[3..].to_vec();
+        expected.push(next_mid);
+        assert_eq!(collected, expected);
+
+        // Negative after/before bounds must not panic or leak wrong data
+        let neg_after = db.messages().fetch_user_messages_after(1, Some(-5), 100).unwrap();
+        assert_eq!(neg_after.len(), mids.len() + 1);
+        let neg_before = db.messages().fetch_dm_messages_before(1, 2, Some(-1), 10).unwrap();
+        assert!(neg_before.is_empty());
+        let zero_before = db.messages().fetch_group_messages_before(1, Some(0), 10).unwrap();
+        assert!(zero_before.is_empty());
+    }
 }
