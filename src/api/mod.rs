@@ -31,7 +31,7 @@ pub use admin_github_auth::GithubAuthConfig;
 pub use admin_google_auth::GoogleAuthConfig;
 pub use admin_login::{LoginConfig, WhoCanSignUp};
 pub use admin_smtp::SmtpConfig;
-pub use admin_system::{FrontendUrlConfig, Metrics, OrganizationConfig};
+pub use admin_system::{CommonConfig, FrontendUrlConfig, Metrics, OrganizationConfig};
 pub use admin_user::{User, UserDevice};
 pub use archive::Archive;
 pub use datetime::DateTime;

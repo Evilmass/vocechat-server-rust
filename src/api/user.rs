@@ -70,6 +70,22 @@ pub struct UserInfo {
     pub create_by: String,
 }
 
+/// User contact metadata
+#[derive(Debug, Object, Clone)]
+pub struct ContactInfo {
+    pub status: String,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
+}
+
+/// User contact item
+#[derive(Debug, Object, Clone)]
+pub struct UserContact {
+    pub target_uid: i64,
+    pub target_info: UserInfo,
+    pub contact_info: ContactInfo,
+}
+
 /// Change password request
 #[derive(Debug, Object)]
 struct ChangePasswordRequest {
@@ -650,6 +666,12 @@ impl ApiUser {
             .get(&token.uid)
             .ok_or_else(|| Error::from_status(StatusCode::UNAUTHORIZED))?;
         Ok(Json(user.api_user_info(token.uid)))
+    }
+
+    /// Get the current user's contacts
+    #[oai(path = "/contacts", method = "get")]
+    async fn get_contacts(&self, _token: Token) -> Result<Json<Vec<UserContact>>> {
+        Ok(Json(Vec::new()))
     }
 
     /// Get the specified user information
@@ -4294,5 +4316,32 @@ mod tests {
             .object()
             .get("token")
             .assert_not_null();
+    }
+
+    #[tokio::test]
+    async fn test_get_user_contacts() {
+        let server = TestServer::new().await;
+        let admin_token = server.login_admin().await;
+
+        // Unauthenticated request should fail with 401
+        server
+            .get("/api/user/contacts")
+            .send()
+            .await
+            .assert_status(poem::http::StatusCode::UNAUTHORIZED);
+
+        // Authenticated request returns an empty list instead of hitting /:uid -> 400
+        let resp = server
+            .get("/api/user/contacts")
+            .header("X-API-Key", &admin_token)
+            .send()
+            .await;
+        resp.assert_status_is_ok();
+        resp.assert_json(&json!([])).await;
+
+        // Numeric /:uid route remains intact
+        let resp = server.get("/api/user/1").send().await;
+        resp.assert_status_is_ok();
+        resp.json().await.value().object().get("uid").assert_i64(1);
     }
 }

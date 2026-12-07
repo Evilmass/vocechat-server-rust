@@ -134,6 +134,13 @@ impl ApiAdminAgora {
         }))
     }
 
+    /// Get Agora config is enabled
+    #[oai(path = "/enabled", method = "get")]
+    async fn is_enabled(&self, state: Data<&State>) -> Result<Json<bool>> {
+        let entry = state.load_dynamic_config::<AgoraConfig>().await?;
+        Ok(Json(entry.enabled))
+    }
+
     /// Get Agora usage
     #[oai(path = "/usages", method = "get")]
     async fn usage(
@@ -172,5 +179,42 @@ impl ApiAdminAgora {
             .await
             .map_err(InternalServerError)?;
         Ok(Json(resp))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::test_harness::TestServer;
+
+    #[tokio::test]
+    async fn test_agora_enabled() {
+        let server = TestServer::new().await;
+        let admin_token = server.login_admin().await;
+
+        let resp = server.get("/api/admin/agora/enabled").send().await;
+        resp.assert_status_is_ok();
+        resp.assert_json(&json!(false)).await;
+
+        server
+            .post("/api/admin/agora/config")
+            .header("X-API-Key", &admin_token)
+            .body_json(&json!({
+                "enabled": true,
+                "url": "https://api.agora.io",
+                "project_id": "p1",
+                "app_id": "a1",
+                "app_certificate": "c1",
+                "rtm_key": "k1",
+                "rtm_secret": "s1"
+            }))
+            .send()
+            .await
+            .assert_status_is_ok();
+
+        let resp = server.get("/api/admin/agora/enabled").send().await;
+        resp.assert_status_is_ok();
+        resp.assert_json(&json!(true)).await;
     }
 }

@@ -48,7 +48,7 @@ impl ApiLicense {
         _state: Data<&State>,
         req: Json<CheckLicenseRequest>,
     ) -> Result<Json<LicenseReply>> {
-        let license_bs58 = req.license.clone();
+        let license_bs58 = req.license.trim().to_string();
         let license = vc_license::License::from_string(license_bs58.clone())
             .map_err(|_err| Error::from_status(StatusCode::BAD_REQUEST))?;
         let sign_is_ok =
@@ -85,19 +85,11 @@ impl ApiLicense {
 
     /// Get the license
     #[oai(path = "/", method = "get")]
-    async fn get(&self, state: Data<&State>) -> Result<Json<LicenseReply>> {
-        let mut license_path = state.config.system.data_dir.clone();
-        license_path.push("license");
-        let license_bs58 = tokio::fs::read_to_string(license_path)
-            .await
-            .map_err(|_err| Error::from_status(StatusCode::BAD_REQUEST))?;
-        let license = vc_license::License::from_string(license_bs58.clone())
-            .map_err(|_err| Error::from_status(StatusCode::BAD_REQUEST))?;
-        let sign_is_ok =
-            vc_license::rsa_check_license_bs58(&license_bs58, VOCE_LICENSE_PUBLIC_KEY_PEM).is_ok();
+    async fn get(&self, _state: Data<&State>) -> Result<Json<LicenseReply>> {
+        let (license, license_bs58, sign_is_ok) = crate::license::get_active_license().await;
 
         Ok(Json(LicenseReply {
-            domains: license.domains.clone(),
+            domains: license.domains,
             user_limit: license.user_limit,
             created_at: license.created_at,
             expired_at: license.expired_at,
@@ -109,10 +101,14 @@ impl ApiLicense {
 
 #[cfg(test)]
 mod tests {
+    use once_cell::sync::Lazy;
     use reqwest::StatusCode;
     use serde_json::json;
+    use tokio::sync::Mutex;
 
     use crate::test_harness::TestServer;
+
+    static LICENSE_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
     #[tokio::test]
     async fn test_check_license() {
@@ -148,6 +144,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_save_license() {
+        let _guard = LICENSE_TEST_LOCK.lock().await;
         let server = TestServer::new().await;
         let admin_token = server.login_admin().await;
         let resp = server
@@ -160,33 +157,14 @@ mod tests {
             .send()
             .await;
         resp.assert_status_is_ok();
+        crate::license::update_license(server.state(), crate::license::VOCE_LICENSE_DEFAULT)
+            .await
+            .unwrap();
     }
-
-    // #[tokio::test]
-    // async fn test_license_user_limit() {
-    //     let server = TestServer::new().await;
-    //     let state = server.state();
-    //     crate::license::load_license(&state).await.unwrap();
-    //
-    //     // test user limit
-    //     let admin_token = server.login_admin().await;
-    //     for i in 0..30 {
-    //         // user default limit: 20
-    //         server.create_user(&admin_token, format!("user{}@voce.chat",
-    // i)).await;     }
-    //
-    //     let resp = server
-    //         .post("/api/user/send_login_magic_link")
-    //         .query("email", &"xx@xx.com")
-    //         .header("Referer", "http://localhost/")
-    //         .send()
-    //         .await;
-    //     // resp.assert_text("").await;
-    //     resp.assert_text("License error: Users reached limit.").await;
-    // }
 
     #[tokio::test]
     async fn test_license_invalid_sign() {
+        let _guard = LICENSE_TEST_LOCK.lock().await;
         // test sign invalid
         let server = TestServer::new().await;
         let state = server.state();
@@ -202,10 +180,14 @@ mod tests {
             .send()
             .await;
         resp.assert_text("License error: Sign invalid.").await;
+        crate::license::update_license(state, crate::license::VOCE_LICENSE_DEFAULT)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
     async fn test_license_invalid_sign2() {
+        let _guard = LICENSE_TEST_LOCK.lock().await;
         // test sign invalid
         let server = TestServer::new().await;
         let state = server.state();
@@ -229,5 +211,57 @@ mod tests {
             .send()
             .await;
         resp.assert_text("License error: Sign invalid.").await;
+        crate::license::update_license(state, crate::license::VOCE_LICENSE_DEFAULT)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_startup_incompatible_license_falls_back_and_allows_lan_login() {
+        let _guard = LICENSE_TEST_LOCK.lock().await;
+        let server = TestServer::new().await;
+        let state = server.state();
+
+        // Simulate a license file left over from a newer official build signed by a different key
+        let foreign_license = "Jym9MkwzuPBfKKPkYVKJfGeGVbpx8pHeWrLM5zPNoSf3GrrwNCowRGgowUX2LULLzMpdLUcSvrHTHLpYRhKDc5JFyPVNqoKxiWfcCwGzn";
+        let license_path = state.config.system.data_dir.join("license");
+        std::fs::write(&license_path, foreign_license).unwrap();
+
+        crate::license::load_license(state).await.unwrap();
+
+        // Disk file is preserved untouched
+        assert_eq!(
+            std::fs::read_to_string(&license_path).unwrap(),
+            foreign_license
+        );
+
+        // GET /api/license reports the active valid fallback license
+        let resp = server.get("/api/license").send().await;
+        resp.assert_status_is_ok();
+        let body = resp.json().await;
+        body.value().object().get("sign").assert_bool(true);
+        body.value().object().get("user_limit").assert_i64(20);
+
+        // Login via LAN IP succeeds using Referer or Origin fallback
+        let resp = server
+            .post("/api/token/login")
+            .header("Origin", "http://192.168.31.131:3009")
+            .body_json(&json!({
+                "credential": {
+                    "type": "password",
+                    "email": "admin@voce.chat",
+                    "password": "123456"
+                },
+                "device": "web",
+            }))
+            .send()
+            .await;
+        resp.assert_status_is_ok();
+        resp.json()
+            .await
+            .value()
+            .object()
+            .get("token")
+            .assert_not_null();
     }
 }

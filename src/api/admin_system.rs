@@ -2,10 +2,11 @@ use image::ImageFormat;
 use poem::{error::InternalServerError, http::StatusCode, web::Data, Error, Result};
 use poem_openapi::{
     payload::{Binary, Json, PlainText},
-    types::Email,
+    types::{Email, MaybeUndefined},
     ApiRequest, Object, OpenApi,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::{
     api::{tags::ApiTags, token::Token, SmtpConfig, UserInfo},
@@ -86,6 +87,201 @@ impl Default for OrganizationConfig {
             description: None,
         }
     }
+}
+
+/// System common configuration
+#[derive(Debug, Object, Serialize, Deserialize, Clone)]
+pub struct CommonConfig {
+    #[serde(
+        default = "default_true",
+        deserialize_with = "deserialize_bool_or_true"
+    )]
+    pub show_user_online_status: bool,
+    #[serde(
+        default = "default_true",
+        deserialize_with = "deserialize_bool_or_true"
+    )]
+    pub webclient_auto_update: bool,
+    #[serde(default, deserialize_with = "deserialize_bool_or_false")]
+    pub contact_verification_enable: bool,
+    #[serde(
+        default = "default_chat_layout_mode",
+        deserialize_with = "deserialize_chat_layout_mode"
+    )]
+    pub chat_layout_mode: String,
+    #[serde(
+        default = "default_max_file_expiry_mode",
+        deserialize_with = "deserialize_max_file_expiry_mode"
+    )]
+    pub max_file_expiry_mode: String,
+    #[serde(default, deserialize_with = "deserialize_bool_or_false")]
+    pub only_admin_can_create_group: bool,
+    #[serde(default, deserialize_with = "deserialize_bool_or_false")]
+    pub who_can_invite_users: bool,
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub ext_setting: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_bool_or_false")]
+    pub msg_smtp_notify_enable: bool,
+    #[serde(default, deserialize_with = "deserialize_i64_or_zero")]
+    pub msg_smtp_notify_delay_seconds: i64,
+    #[serde(
+        default = "default_true",
+        deserialize_with = "deserialize_bool_or_true"
+    )]
+    pub dm_enable: bool,
+    #[serde(
+        default = "default_true",
+        deserialize_with = "deserialize_bool_or_true"
+    )]
+    pub add_friend_enable: bool,
+    #[serde(
+        default = "default_true",
+        deserialize_with = "deserialize_bool_or_true"
+    )]
+    pub search_user_enable: bool,
+    #[oai(skip_serializing_if_is_none)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_bool"
+    )]
+    pub hide_user_email: Option<bool>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_chat_layout_mode() -> String {
+    "Left".to_string()
+}
+
+fn default_max_file_expiry_mode() -> String {
+    "Off".to_string()
+}
+
+fn deserialize_bool_or_true<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::Bool(v)) => v,
+        _ => true,
+    })
+}
+
+fn deserialize_bool_or_false<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::Bool(v)) => v,
+        _ => false,
+    })
+}
+
+fn deserialize_opt_bool<'de, D>(deserializer: D) -> std::result::Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::Bool(v)) => Some(v),
+        _ => None,
+    })
+}
+
+fn deserialize_chat_layout_mode<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::String(v)) if !v.is_empty() => v,
+        _ => default_chat_layout_mode(),
+    })
+}
+
+fn deserialize_max_file_expiry_mode<'de, D>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::String(v)) if !v.is_empty() => v,
+        _ => default_max_file_expiry_mode(),
+    })
+}
+
+fn deserialize_i64_or_zero<'de, D>(deserializer: D) -> std::result::Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
+        _ => 0,
+    })
+}
+
+fn deserialize_opt_string<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s),
+        Some(other) => Some(other.to_string()),
+    })
+}
+
+impl Default for CommonConfig {
+    fn default() -> Self {
+        Self {
+            show_user_online_status: true,
+            webclient_auto_update: true,
+            contact_verification_enable: false,
+            chat_layout_mode: default_chat_layout_mode(),
+            max_file_expiry_mode: default_max_file_expiry_mode(),
+            only_admin_can_create_group: false,
+            who_can_invite_users: false,
+            ext_setting: None,
+            msg_smtp_notify_enable: false,
+            msg_smtp_notify_delay_seconds: 0,
+            dm_enable: true,
+            add_friend_enable: true,
+            search_user_enable: true,
+            hide_user_email: None,
+        }
+    }
+}
+
+impl DynamicConfig for CommonConfig {
+    type Instance = Self;
+
+    fn name() -> &'static str {
+        "common"
+    }
+
+    fn create_instance(self, _config: &Config) -> Self::Instance {
+        self
+    }
+}
+
+#[derive(Debug, Object)]
+struct UpdateCommonConfigRequest {
+    show_user_online_status: Option<bool>,
+    webclient_auto_update: Option<bool>,
+    contact_verification_enable: Option<bool>,
+    chat_layout_mode: Option<String>,
+    max_file_expiry_mode: Option<String>,
+    only_admin_can_create_group: Option<bool>,
+    who_can_invite_users: Option<bool>,
+    ext_setting: MaybeUndefined<String>,
+    msg_smtp_notify_enable: Option<bool>,
+    msg_smtp_notify_delay_seconds: Option<i64>,
+    dm_enable: Option<bool>,
+    add_friend_enable: Option<bool>,
+    search_user_enable: Option<bool>,
+    hide_user_email: Option<bool>,
 }
 
 #[derive(ApiRequest)]
@@ -337,6 +533,80 @@ impl ApiAdminSystem {
             .await?;
         Ok(())
     }
+
+    /// Get system common settings
+    #[oai(path = "/common", method = "get")]
+    async fn get_common(&self, state: Data<&State>) -> Result<Json<CommonConfig>> {
+        let entry = state.load_dynamic_config::<CommonConfig>().await?;
+        Ok(Json(entry.config))
+    }
+
+    /// Update system common settings
+    #[oai(path = "/common", method = "put")]
+    async fn update_common(
+        &self,
+        state: Data<&State>,
+        token: Token,
+        req: Json<UpdateCommonConfigRequest>,
+    ) -> Result<()> {
+        if !token.is_admin {
+            return Err(Error::from_status(StatusCode::FORBIDDEN));
+        }
+
+        let mut entry = state.load_dynamic_config::<CommonConfig>().await?;
+        if let Some(v) = req.0.show_user_online_status {
+            entry.config.show_user_online_status = v;
+        }
+        if let Some(v) = req.0.webclient_auto_update {
+            entry.config.webclient_auto_update = v;
+        }
+        if let Some(v) = req.0.contact_verification_enable {
+            entry.config.contact_verification_enable = v;
+        }
+        if let Some(v) = req.0.chat_layout_mode {
+            entry.config.chat_layout_mode = v;
+        }
+        if let Some(v) = req.0.max_file_expiry_mode {
+            entry.config.max_file_expiry_mode = v;
+        }
+        if let Some(v) = req.0.only_admin_can_create_group {
+            entry.config.only_admin_can_create_group = v;
+        }
+        if let Some(v) = req.0.who_can_invite_users {
+            entry.config.who_can_invite_users = v;
+        }
+        match req.0.ext_setting {
+            MaybeUndefined::Value(v) => entry.config.ext_setting = Some(v),
+            MaybeUndefined::Null => entry.config.ext_setting = None,
+            MaybeUndefined::Undefined => {}
+        }
+        if let Some(v) = req.0.msg_smtp_notify_enable {
+            entry.config.msg_smtp_notify_enable = v;
+        }
+        if let Some(v) = req.0.msg_smtp_notify_delay_seconds {
+            entry.config.msg_smtp_notify_delay_seconds = v;
+        }
+        if let Some(v) = req.0.dm_enable {
+            entry.config.dm_enable = v;
+        }
+        if let Some(v) = req.0.add_friend_enable {
+            entry.config.add_friend_enable = v;
+        }
+        if let Some(v) = req.0.search_user_enable {
+            entry.config.search_user_enable = v;
+        }
+        if let Some(v) = req.0.hide_user_email {
+            entry.config.hide_user_email = Some(v);
+        }
+
+        state
+            .set_dynamic_config(DynamicConfigEntry {
+                enabled: true,
+                config: entry.config,
+            })
+            .await?;
+        Ok(())
+    }
 }
 
 #[test]
@@ -412,5 +682,114 @@ mod tests {
             .send()
             .await;
         resp.assert_status_is_ok();
+    }
+
+    #[tokio::test]
+    async fn test_system_common_get_and_put() {
+        let server = TestServer::new().await;
+        let admin_token = server.login_admin().await;
+        server.create_user(&admin_token, "user1@voce.chat").await;
+        let user_token = server.login("user1@voce.chat").await;
+
+        let resp = server.get("/api/admin/system/common").send().await;
+        resp.assert_status_is_ok();
+        resp.assert_json(&json!({
+            "show_user_online_status": true,
+            "webclient_auto_update": true,
+            "contact_verification_enable": false,
+            "chat_layout_mode": "Left",
+            "max_file_expiry_mode": "Off",
+            "only_admin_can_create_group": false,
+            "who_can_invite_users": false,
+            "ext_setting": null,
+            "msg_smtp_notify_enable": false,
+            "msg_smtp_notify_delay_seconds": 0,
+            "dm_enable": true,
+            "add_friend_enable": true,
+            "search_user_enable": true,
+        }))
+        .await;
+
+        // Non-admin cannot update common settings
+        server
+            .put("/api/admin/system/common")
+            .header("X-API-Key", &user_token)
+            .body_json(&json!({ "chat_layout_mode": "SelfRight" }))
+            .send()
+            .await
+            .assert_status(poem::http::StatusCode::FORBIDDEN);
+
+        // Admin partial update preserves other fields
+        server
+            .put("/api/admin/system/common")
+            .header("X-API-Key", &admin_token)
+            .body_json(&json!({
+                "chat_layout_mode": "SelfRight",
+                "ext_setting": "{\"only_admin_can_see_channel_members\":true}",
+                "dm_enable": false
+            }))
+            .send()
+            .await
+            .assert_status_is_ok();
+
+        let resp = server.get("/api/admin/system/common").send().await;
+        resp.assert_status_is_ok();
+        resp.assert_json(&json!({
+            "show_user_online_status": true,
+            "webclient_auto_update": true,
+            "contact_verification_enable": false,
+            "chat_layout_mode": "SelfRight",
+            "max_file_expiry_mode": "Off",
+            "only_admin_can_create_group": false,
+            "who_can_invite_users": false,
+            "ext_setting": "{\"only_admin_can_see_channel_members\":true}",
+            "msg_smtp_notify_enable": false,
+            "msg_smtp_notify_delay_seconds": 0,
+            "dm_enable": false,
+            "add_friend_enable": true,
+            "search_user_enable": true,
+        }))
+        .await;
+
+        // Clearing ext_setting to null works without touching other fields
+        server
+            .put("/api/admin/system/common")
+            .header("X-API-Key", &admin_token)
+            .body_json(&json!({ "ext_setting": null }))
+            .send()
+            .await
+            .assert_status_is_ok();
+
+        let resp = server.get("/api/admin/system/common").send().await;
+        resp.assert_status_is_ok();
+        let body = resp.json().await;
+        body.value().object().get("ext_setting").assert_null();
+        body.value()
+            .object()
+            .get("chat_layout_mode")
+            .assert_string("SelfRight");
+    }
+
+    #[test]
+    fn test_common_config_tolerates_newer_and_nullable_schema() {
+        let cfg: super::CommonConfig = serde_json::from_str(
+            r#"{
+                "show_user_online_status": null,
+                "chat_layout_mode": null,
+                "max_file_expiry_mode": 0,
+                "who_can_invite_users": "EveryOne",
+                "msg_smtp_notify_delay_seconds": null,
+                "ext_setting": {"k": 1},
+                "future_field": [1, 2, 3]
+            }"#,
+        )
+        .unwrap();
+        assert!(cfg.show_user_online_status);
+        assert_eq!(cfg.chat_layout_mode, "Left");
+        assert_eq!(cfg.max_file_expiry_mode, "Off");
+        assert!(!cfg.who_can_invite_users);
+        assert_eq!(cfg.msg_smtp_notify_delay_seconds, 0);
+        assert_eq!(cfg.ext_setting.as_deref(), Some("{\"k\":1}"));
+        assert_eq!(cfg.hide_user_email, None);
     }
 }

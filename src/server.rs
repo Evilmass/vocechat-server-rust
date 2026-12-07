@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use crate::{
     api,
     api::{
-        get_merged_message, AgoraConfig, FcmConfig, FrontendUrlConfig, LoginConfig,
+        get_merged_message, AgoraConfig, CommonConfig, FcmConfig, FrontendUrlConfig, LoginConfig,
         OrganizationConfig, SmtpConfig,
     },
     config::{KeyConfig, TemplateConfig},
@@ -155,6 +155,7 @@ pub async fn create_state(config_path: &Path, config: Arc<Config>) -> Result<Sta
     state
         .initialize_dynamic_config::<OrganizationConfig>()
         .await?;
+    state.initialize_dynamic_config::<CommonConfig>().await?;
     state
         .initialize_dynamic_config::<FrontendUrlConfig>()
         .await?;
