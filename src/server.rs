@@ -31,6 +31,10 @@ pub static MIGRATOR: Migrator = {
     migrator
 };
 const EVENT_CHANNEL_CAPACITY: usize = 4096;
+const DEFAULT_REGISTER_BY_EMAIL_TEMPLATE: &str =
+    include_str!("../config/templates/register_by_email.html");
+const DEFAULT_LOGIN_BY_EMAIL_TEMPLATE: &str =
+    include_str!("../config/templates/login_by_email.html");
 
 pub async fn run_migrations(db_pool: &SqlitePool) -> Result<()> {
     MIGRATOR.run(db_pool).await?;
@@ -125,8 +129,16 @@ pub async fn create_state(config_path: &Path, config: Arc<Config>) -> Result<Sta
 
     // load templates
     let templates = Templates {
-        register_by_email: load_template(config_path, config.template.register_by_email.as_ref())?,
-        login_by_email: load_template(config_path, config.template.login_by_email.as_ref())?,
+        register_by_email: load_template(
+            config_path,
+            config.template.register_by_email.as_ref(),
+            Some(DEFAULT_REGISTER_BY_EMAIL_TEMPLATE),
+        )?,
+        login_by_email: load_template(
+            config_path,
+            config.template.login_by_email.as_ref(),
+            Some(DEFAULT_LOGIN_BY_EMAIL_TEMPLATE),
+        )?,
     };
 
     let (msg_updated_tx, msg_updated_rx) = mpsc::unbounded_channel();
@@ -273,16 +285,29 @@ async fn process_msg_updated(state: State, mut rx: mpsc::UnboundedReceiver<i64>)
 pub fn load_template(
     config_path: &Path,
     template_cfg: Option<&TemplateConfig>,
+    embedded_fallback: Option<&str>,
 ) -> Result<Option<Template>> {
     match template_cfg {
         Some(cfg) => {
             let file = config_path.join(&cfg.file);
             tracing::info!(path = %file.display(), "load template");
 
-            let template = liquid::ParserBuilder::with_stdlib()
-                .build()
-                .unwrap()
-                .parse_file(file)?;
+            let parser = liquid::ParserBuilder::with_stdlib().build().unwrap();
+            let template = match std::fs::read_to_string(&file) {
+                Ok(content) => parser.parse(&content)?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if let Some(fallback) = embedded_fallback {
+                        tracing::warn!(
+                            path = %file.display(),
+                            "template file not found on disk; falling back to embedded default template"
+                        );
+                        parser.parse(fallback)?
+                    } else {
+                        return Err(err.into());
+                    }
+                }
+                Err(err) => return Err(err.into()),
+            };
             Ok(Some(Template {
                 subject: cfg.subject.clone(),
                 template,
@@ -440,5 +465,54 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn test_load_template_falls_back_to_embedded_when_missing() {
+        let tempdir = tempfile::TempDir::new().unwrap();
+        let cfg = TemplateConfig {
+            subject: "Register code".to_string(),
+            file: "templates/register_by_email.html".to_string(),
+        };
+
+        // Missing file on disk falls back cleanly to embedded template
+        let tpl = load_template(
+            tempdir.path(),
+            Some(&cfg),
+            Some(DEFAULT_REGISTER_BY_EMAIL_TEMPLATE),
+        )
+        .unwrap()
+        .unwrap();
+        let rendered = tpl
+            .template
+            .render(&liquid::object!({
+                "url": "http://192.168.31.131:3009",
+                "email": "test@example.com",
+                "gid": "",
+                "magic_token": "tok123",
+            }))
+            .unwrap();
+        assert!(rendered.contains("tok123"));
+
+        // Existing custom file on disk takes precedence over embedded fallback
+        let custom_dir = tempdir.path().join("templates");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        std::fs::write(
+            custom_dir.join("register_by_email.html"),
+            "custom:{{ magic_token }}",
+        )
+        .unwrap();
+        let custom_tpl = load_template(
+            tempdir.path(),
+            Some(&cfg),
+            Some(DEFAULT_REGISTER_BY_EMAIL_TEMPLATE),
+        )
+        .unwrap()
+        .unwrap();
+        let rendered_custom = custom_tpl
+            .template
+            .render(&liquid::object!({ "magic_token": "tok999" }))
+            .unwrap();
+        assert_eq!(rendered_custom, "custom:tok999");
     }
 }
