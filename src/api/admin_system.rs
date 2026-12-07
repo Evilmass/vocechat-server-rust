@@ -28,6 +28,7 @@ pub struct Metrics {
 /// Frontend url
 #[derive(Debug, Object, Serialize, Deserialize, Default)]
 pub struct FrontendUrlConfig {
+    #[serde(default)]
     pub url: Option<String>,
 }
 
@@ -46,8 +47,24 @@ impl DynamicConfig for FrontendUrlConfig {
 /// Organization info
 #[derive(Debug, Object, Serialize, Deserialize)]
 pub struct OrganizationConfig {
+    #[serde(
+        default = "default_organization_name",
+        deserialize_with = "deserialize_organization_name"
+    )]
     name: String,
+    #[serde(default)]
     description: Option<String>,
+}
+
+fn default_organization_name() -> String {
+    "unknown".to_string()
+}
+
+fn deserialize_organization_name<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_else(default_organization_name))
 }
 
 impl DynamicConfig for OrganizationConfig {

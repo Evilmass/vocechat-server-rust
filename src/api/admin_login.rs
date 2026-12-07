@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api::{tags::ApiTags, token::Token},
     config::Config,
-    state::{DynamicConfig, DynamicConfigEntry},
+    state::{deserialize_null_default, DynamicConfig, DynamicConfigEntry},
     State,
 };
 
@@ -13,8 +13,11 @@ pub struct ApiAdminLogin;
 
 #[derive(Debug, Object, Serialize, Deserialize)]
 pub struct OIDCConfig {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub enable: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub favicon: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub domain: String,
 }
 
@@ -28,36 +31,48 @@ pub enum WhoCanSignUp {
 #[derive(Debug, Object, Serialize, Deserialize)]
 pub struct LoginConfig {
     /// Who can sign up
-    #[serde(default = "default_who_can_sign_up")]
+    #[serde(
+        default = "default_who_can_sign_up",
+        deserialize_with = "deserialize_who_can_sign_up"
+    )]
     pub who_can_sign_up: WhoCanSignUp,
     /// Login as guest
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub guest: bool,
     /// Login with password
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub password: bool,
     /// Login with magic link
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub magic_link: bool,
     /// Login with Google
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub google: bool,
     /// Login with Github
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub github: bool,
     /// Login with OpenID Connect
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub oidc: Vec<OIDCConfig>,
     /// Login with Metamask
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub metamask: bool,
     /// Login with third party
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub third_party: bool,
 }
 
 const fn default_who_can_sign_up() -> WhoCanSignUp {
     WhoCanSignUp::EveryOne
+}
+
+fn deserialize_who_can_sign_up<'de, D>(
+    deserializer: D,
+) -> std::result::Result<WhoCanSignUp, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<WhoCanSignUp>::deserialize(deserializer)?.unwrap_or_else(default_who_can_sign_up))
 }
 
 impl Default for LoginConfig {

@@ -25,6 +25,10 @@ mod user_log_action;
 
 pub use admin_agora::AgoraConfig;
 pub use admin_fcm::FcmConfig;
+#[cfg(test)]
+pub use admin_github_auth::GithubAuthConfig;
+#[cfg(test)]
+pub use admin_google_auth::GoogleAuthConfig;
 pub use admin_login::{LoginConfig, WhoCanSignUp};
 pub use admin_smtp::SmtpConfig;
 pub use admin_system::{FrontendUrlConfig, Metrics, OrganizationConfig};

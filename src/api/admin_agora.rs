@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api::{tags::ApiTags, token::Token, DateTime},
     config::Config,
-    state::{DynamicConfig, DynamicConfigEntry},
+    state::{deserialize_null_default, DynamicConfig, DynamicConfigEntry},
     State,
 };
 
@@ -19,16 +19,37 @@ pub struct ApiAdminAgora;
 #[derive(Debug, Object, Serialize, Deserialize, Default)]
 pub struct AgoraConfig {
     #[oai(default = "default_agora_url")]
+    #[serde(default = "default_agora_url", deserialize_with = "deserialize_agora_url")]
     pub url: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub project_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub app_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub app_certificate: String,
+    #[serde(
+        default,
+        alias = "customer_id",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub rtm_key: String,
+    #[serde(
+        default,
+        alias = "customer_secret",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub rtm_secret: String,
 }
 
 fn default_agora_url() -> String {
     "https://api.agora.io".to_string()
+}
+
+fn deserialize_agora_url<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_else(default_agora_url))
 }
 
 impl DynamicConfig for AgoraConfig {

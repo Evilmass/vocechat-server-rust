@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api::{tags::ApiTags, token::Token},
     config::Config,
-    state::{DynamicConfig, DynamicConfigEntry},
+    state::{deserialize_null_default, DynamicConfig, DynamicConfigEntry},
     State,
 };
 
@@ -14,6 +14,7 @@ pub struct ApiAdminGoogleAuth;
 /// Google authentication config
 #[derive(Debug, Object, Serialize, Deserialize, Default)]
 pub struct GoogleAuthConfig {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub client_id: String,
 }
 

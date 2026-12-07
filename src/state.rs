@@ -21,7 +21,7 @@ use poem_openapi::{types::ToJSON, Enum};
 use rc_magic_link::MagicLinkToken;
 use rc_msgdb::MsgDb;
 use reqwest::Client;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use sqlx::SqlitePool;
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 use walkdir::WalkDir;
@@ -36,6 +36,14 @@ use crate::{
     config::KeyConfig,
     Config,
 };
+
+pub fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Debug, Copy, Clone)]
 pub enum GroupType {
@@ -989,7 +997,9 @@ impl State {
         {
             Some((enabled, value)) => Ok(DynamicConfigEntry {
                 enabled,
-                config: serde_json::from_str(&value)?,
+                config: serde_json::from_str(&value).map_err(|err| {
+                    anyhow::anyhow!("failed to parse dynamic config `{}`: {}", T::name(), err)
+                })?,
             }),
             None => Ok(f()),
         }
@@ -1688,5 +1698,79 @@ mod tests {
         assert_eq!(group.pinned_messages.len(), 1);
         assert_eq!(group.pinned_messages[0].mid, mid);
         assert_eq!(group.pinned_messages[0].content.content, "important pinned msg");
+    }
+
+    #[test]
+    fn test_dynamic_configs_tolerate_newer_schema_fields_and_nulls() {
+        use crate::api::{
+            AgoraConfig, FcmConfig, GithubAuthConfig, GoogleAuthConfig, LoginConfig,
+            OrganizationConfig, SmtpConfig,
+        };
+
+        // Newer official VoceChat replaced rtm_key/rtm_secret with customer_id/customer_secret.
+        let agora: AgoraConfig = serde_json::from_str(
+            r#"{
+                "url": null,
+                "project_id": "proj-1",
+                "app_id": "app-1",
+                "app_certificate": "cert-1",
+                "customer_id": "cid-1",
+                "customer_secret": "csec-1",
+                "extra_future_field": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(agora.url, "https://api.agora.io");
+        assert_eq!(agora.project_id, "proj-1");
+        assert_eq!(agora.rtm_key, "cid-1");
+        assert_eq!(agora.rtm_secret, "csec-1");
+
+        // Empty object or missing rtm_key/rtm_secret should also succeed.
+        let agora_empty: AgoraConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(agora_empty.url, "https://api.agora.io");
+        assert_eq!(agora_empty.rtm_key, "");
+        assert_eq!(agora_empty.rtm_secret, "");
+
+        // Nullable FCM fields from newer VoceChat versions.
+        let fcm: FcmConfig = serde_json::from_str(
+            r#"{
+                "use_official": null,
+                "token_url": null,
+                "project_id": null,
+                "private_key": null,
+                "client_email": null
+            }"#,
+        )
+        .unwrap();
+        assert!(fcm.use_official);
+        assert_eq!(fcm.token_url, "https://oauth2.googleapis.com/token");
+        assert_eq!(fcm.project_id, "");
+
+        // LoginConfig with partial OIDC item and null booleans.
+        let login: LoginConfig = serde_json::from_str(
+            r#"{
+                "who_can_sign_up": null,
+                "password": true,
+                "oidc": [{"enable": true, "domain": "auth.example.com", "favicon": null}]
+            }"#,
+        )
+        .unwrap();
+        assert!(login.password);
+        assert_eq!(login.oidc.len(), 1);
+        assert_eq!(login.oidc[0].favicon, "");
+
+        // Other dynamic configs should also tolerate missing/null fields.
+        let smtp: SmtpConfig = serde_json::from_str(r#"{"host": null, "port": null}"#).unwrap();
+        assert_eq!(smtp.host, "");
+        assert_eq!(smtp.port, None);
+
+        let org: OrganizationConfig = serde_json::from_str(r#"{"name": null}"#).unwrap();
+        assert_eq!(serde_json::to_value(&org).unwrap()["name"], "unknown");
+
+        let gh: GithubAuthConfig = serde_json::from_str(r#"{"client_id": null}"#).unwrap();
+        assert_eq!(gh.client_id, "");
+
+        let google: GoogleAuthConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(google.client_id, "");
     }
 }

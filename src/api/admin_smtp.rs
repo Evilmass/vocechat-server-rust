@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api::{tags::ApiTags, token::Token},
     config::Config,
-    state::{DynamicConfig, DynamicConfigEntry},
+    state::{deserialize_null_default, DynamicConfig, DynamicConfigEntry},
     State,
 };
 
@@ -13,10 +13,15 @@ pub struct ApiAdminSmtp;
 
 #[derive(Debug, Object, Serialize, Deserialize, Default)]
 pub struct SmtpConfig {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub host: String,
+    #[serde(default)]
     pub port: Option<u16>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub from: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub username: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub password: String,
 }
 

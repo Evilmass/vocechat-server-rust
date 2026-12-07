@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api::{tags::ApiTags, token::Token},
     config::Config,
-    state::{DynamicConfig, DynamicConfigEntry},
+    state::{deserialize_null_default, DynamicConfig, DynamicConfigEntry},
     State,
 };
 
@@ -15,12 +15,22 @@ pub struct ApiAdminFirebase;
 /// Firebase config
 #[derive(Debug, Object, Serialize, Deserialize, Default)]
 pub struct FcmConfig {
-    #[serde(default = "default_use_official")]
+    #[serde(
+        default = "default_use_official",
+        deserialize_with = "deserialize_use_official"
+    )]
     pub use_official: bool,
     #[oai(default = "default_token_url")]
+    #[serde(
+        default = "default_token_url",
+        deserialize_with = "deserialize_token_url"
+    )]
     pub token_url: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub project_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub private_key: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub client_email: String,
 }
 
@@ -28,8 +38,22 @@ fn default_use_official() -> bool {
     true
 }
 
+fn deserialize_use_official<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or_else(default_use_official))
+}
+
 fn default_token_url() -> String {
     "https://oauth2.googleapis.com/token".to_string()
+}
+
+fn deserialize_token_url<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_else(default_token_url))
 }
 
 impl DynamicConfig for FcmConfig {
