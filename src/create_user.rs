@@ -160,7 +160,14 @@ impl State {
         create_user: CreateUser<'_>,
     ) -> Result<(i64, RwLockMappedWriteGuard<'_, CacheUser>), CreateUserError> {
         let email = create_user.create_by.email();
-        let password = create_user.create_by.password();
+        let password = match create_user.create_by.password() {
+            Some(raw_password) => Some(
+                crate::password::hash_password_async(raw_password.to_owned())
+                    .await
+                    .map_err(InternalServerError)?,
+            ),
+            None => None,
+        };
         let language = create_user.language.cloned().unwrap_or_default();
         let mut cache = self.cache.write().await;
         let is_guest = matches!(&create_user.create_by, CreateUserBy::Guest);
@@ -204,7 +211,7 @@ impl State {
         let sql = "insert into user (name, password, email, gender, language, is_admin, create_by, avatar_updated_at, status, created_at, updated_at, is_guest, webhook_url, is_bot) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let uid = sqlx::query(sql)
             .bind(create_user.name)
-            .bind(password)
+            .bind(password.as_deref())
             .bind(email)
             .bind(create_user.gender)
             .bind(&language)
@@ -312,7 +319,7 @@ impl State {
             CacheUser {
                 email: email.map(ToString::to_string),
                 name: create_user.name.to_string(),
-                password: password.map(ToString::to_string),
+                password,
                 gender: create_user.gender,
                 is_admin: create_user.is_admin,
                 language: language.clone(),

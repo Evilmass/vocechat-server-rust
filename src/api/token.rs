@@ -641,20 +641,28 @@ impl ApiToken {
                 if login_cfg.password =>
             {
                 let email = email.to_lowercase();
-                let cache = state.cache.read().await;
-                let uid = match cache
-                    .users
-                    .iter()
-                    .find(|(_, user)| user.email.as_ref() == Some(&email))
-                {
-                    Some((uid, cached_user)) => {
-                        if cached_user.password.as_ref() != Some(&password) {
-                            return Ok(LoginApiResponse::InvalidAccount);
-                        }
-                        *uid
+                let (uid, stored_password) = {
+                    let cache = state.cache.read().await;
+                    match cache
+                        .users
+                        .iter()
+                        .find(|(_, user)| user.email.as_ref() == Some(&email))
+                    {
+                        Some((uid, cached_user)) => (*uid, cached_user.password.clone()),
+                        None => return Ok(LoginApiResponse::UserDoesNotExist),
                     }
-                    None => return Ok(LoginApiResponse::UserDoesNotExist),
                 };
+                let is_valid = match stored_password {
+                    Some(stored_hash) => {
+                        crate::password::verify_password_async(password, stored_hash)
+                            .await
+                            .map_err(InternalServerError)?
+                    }
+                    None => false,
+                };
+                if !is_valid {
+                    return Ok(LoginApiResponse::InvalidAccount);
+                }
                 uid
             }
 
@@ -2145,5 +2153,31 @@ mod tests {
         let uid2 = user.get("uid").i64();
 
         assert_eq!(uid1, uid2);
+    }
+
+    #[tokio::test]
+    async fn test_login_rejects_legacy_plaintext_and_non_argon2_passwords() {
+        let server = TestServer::new().await;
+
+        for legacy_value in ["123456", "1aa6b6c0d931121c39670681db7d0ac9privoce"] {
+            {
+                let mut cache = server.state().cache.write().await;
+                cache.users.get_mut(&1).unwrap().password = Some(legacy_value.to_string());
+            }
+
+            server
+                .post("/api/token/login")
+                .body_json(&json!({
+                    "credential": {
+                        "type": "password",
+                        "email": "admin@voce.chat",
+                        "password": legacy_value,
+                    },
+                    "device": "web",
+                }))
+                .send()
+                .await
+                .assert_status(StatusCode::UNAUTHORIZED);
+        }
     }
 }

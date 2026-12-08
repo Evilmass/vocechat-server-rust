@@ -262,6 +262,15 @@ impl ApiAdminUser {
             return Err(Error::from_status(StatusCode::BAD_REQUEST));
         }
 
+        let hashed_password = match &req.password {
+            Some(raw_password) => Some(
+                crate::password::hash_password_async(raw_password.clone())
+                    .await
+                    .map_err(InternalServerError)?,
+            ),
+            None => None,
+        };
+
         let mut cache = state.cache.write().await;
 
         if let Some(email) = &req.email {
@@ -318,7 +327,7 @@ impl ApiAdminUser {
         );
 
         let mut query = sqlx::query(&sql);
-        if let Some(password) = &req.password {
+        if let Some(password) = &hashed_password {
             query = query.bind(password);
         }
         if let Some(email) = &req.email {
@@ -375,8 +384,8 @@ impl ApiAdminUser {
         if let Some(name) = &req.0.name {
             cached_user.name = name.clone();
         }
-        if let Some(password) = &req.0.password {
-            cached_user.password = Some(password.clone());
+        if let Some(password) = hashed_password {
+            cached_user.password = Some(password);
         }
         if let Some(gender) = req.0.gender {
             cached_user.gender = gender;
@@ -779,6 +788,27 @@ mod tests {
             .send()
             .await;
         resp.assert_status_is_ok();
+
+        let (db_password,): (Option<String>,) =
+            sqlx::query_as("select password from user where uid = ?")
+                .bind(uid1)
+                .fetch_one(&server.state().db_pool)
+                .await
+                .unwrap();
+        let db_password = db_password.expect("password should be stored");
+        assert!(db_password.starts_with("$argon2id$"));
+        assert_ne!(db_password, "654321");
+        assert_eq!(
+            server
+                .state()
+                .cache
+                .read()
+                .await
+                .users
+                .get(&uid1)
+                .and_then(|u| u.password.as_deref()),
+            Some(db_password.as_str())
+        );
 
         server
             .post("/api/token/login")

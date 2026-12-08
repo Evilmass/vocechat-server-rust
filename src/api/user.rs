@@ -696,27 +696,53 @@ impl ApiUser {
         token: Token,
         req: Json<ChangePasswordRequest>,
     ) -> Result<()> {
+        let stored_password = {
+            let cache = state.cache.read().await;
+            let cached_user = cache
+                .users
+                .get(&token.uid)
+                .ok_or_else(|| Error::from(StatusCode::UNAUTHORIZED))?;
+            cached_user.password.clone()
+        };
+
+        let old_password_matches = match &stored_password {
+            Some(stored_hash) => crate::password::verify_password_async(
+                req.old_password.clone(),
+                stored_hash.clone(),
+            )
+            .await
+            .map_err(InternalServerError)?,
+            None => req.old_password.is_empty(),
+        };
+        if !old_password_matches {
+            return Err(Error::from(StatusCode::FORBIDDEN));
+        }
+
+        let new_password_hash = crate::password::hash_password_async(req.0.new_password)
+            .await
+            .map_err(InternalServerError)?;
+
         let mut cache = state.cache.write().await;
         let cached_user = cache
             .users
             .get_mut(&token.uid)
             .ok_or_else(|| Error::from(StatusCode::UNAUTHORIZED))?;
 
-        if cached_user.password.as_deref().unwrap_or_default() != &*req.old_password {
+        if cached_user.password != stored_password {
             return Err(Error::from(StatusCode::FORBIDDEN));
         }
 
         // update database
         let sql = "update user set password = ? where uid = ?";
         sqlx::query(sql)
-            .bind(&req.new_password)
+            .bind(&new_password_hash)
             .bind(token.uid)
             .execute(&state.db_pool)
             .await
             .map_err(InternalServerError)?;
 
         // update cache
-        cached_user.password = Some(req.0.new_password);
+        cached_user.password = Some(new_password_hash);
         Ok(())
     }
 
@@ -4283,8 +4309,29 @@ mod tests {
         let server = TestServer::new().await;
         let admin_token = server.login_admin().await;
 
-        server.create_user(&admin_token, "user1@voce.chat").await;
+        let uid1 = server.create_user(&admin_token, "user1@voce.chat").await;
         let token1 = server.login("user1@voce.chat").await;
+
+        let (initial_db_password,): (Option<String>,) =
+            sqlx::query_as("select password from user where uid = ?")
+                .bind(uid1)
+                .fetch_one(&server.state().db_pool)
+                .await
+                .unwrap();
+        let initial_db_password = initial_db_password.expect("initial password hash");
+        assert!(initial_db_password.starts_with("$argon2id$"));
+        assert_ne!(initial_db_password, "123456");
+
+        server
+            .post("/api/user/change_password")
+            .header("X-API-Key", &token1)
+            .body_json(&json!({
+                "old_password": "wrong-password",
+                "new_password": "654321",
+            }))
+            .send()
+            .await
+            .assert_status(poem::http::StatusCode::FORBIDDEN);
 
         server
             .post("/api/user/change_password")
@@ -4296,6 +4343,31 @@ mod tests {
             .send()
             .await
             .assert_status_is_ok();
+
+        let (updated_db_password,): (Option<String>,) =
+            sqlx::query_as("select password from user where uid = ?")
+                .bind(uid1)
+                .fetch_one(&server.state().db_pool)
+                .await
+                .unwrap();
+        let updated_db_password = updated_db_password.expect("updated password hash");
+        assert!(updated_db_password.starts_with("$argon2id$"));
+        assert_ne!(updated_db_password, "654321");
+        assert_ne!(updated_db_password, initial_db_password);
+
+        server
+            .post("/api/token/login")
+            .body_json(&json!({
+                "credential": {
+                    "type": "password",
+                    "email": "user1@voce.chat",
+                    "password": "123456"
+                },
+                "device": "web",
+            }))
+            .send()
+            .await
+            .assert_status(poem::http::StatusCode::UNAUTHORIZED);
 
         let resp = server
             .post("/api/token/login")

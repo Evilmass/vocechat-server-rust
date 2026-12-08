@@ -7,6 +7,7 @@ mod config;
 mod create_user;
 mod license;
 mod middleware;
+mod password;
 mod self_signed;
 mod server;
 mod state;
@@ -120,6 +121,9 @@ struct Options {
     /// Cache path for certificates
     #[clap(long = "network.tls.acme.cache_path")]
     network_tls_acme_cache_path: Option<String>,
+    /// Hash a plaintext password using Argon2id, print the PHC hash, and exit
+    #[clap(long = "hash-password")]
+    hash_password: Option<String>,
 }
 
 impl Options {
@@ -203,6 +207,19 @@ fn load_config(path: &Path) -> anyhow::Result<Config> {
 
 fn main() {
     let options: Options = Options::parse();
+
+    if let Some(raw_password) = options.hash_password {
+        match password::hash_password(&raw_password) {
+            Ok(hash) => {
+                println!("{}", hash);
+                return;
+            }
+            Err(err) => {
+                eprintln!("failed to hash password: {}", err);
+                std::process::exit(1);
+            }
+        }
+    }
 
     #[cfg(not(windows))]
     if options.daemon {
