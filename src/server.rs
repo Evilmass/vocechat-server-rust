@@ -1,10 +1,15 @@
-use std::{collections::HashSet, path::Path, sync::Arc};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Result;
 use itertools::Itertools;
 use poem::{
+    http::{header, Method, StatusCode},
     middleware::{Cors, TokioMetrics, Tracing},
-    Endpoint, EndpointExt, Route,
+    Body, Endpoint, EndpointExt, IntoResponse, Request, Response, Route,
 };
 use rc_msgdb::MsgDb;
 use sqlx::migrate::{MigrateDatabase, Migrator};
@@ -35,6 +40,404 @@ const DEFAULT_REGISTER_BY_EMAIL_TEMPLATE: &str =
     include_str!("templates/register_by_email.html");
 const DEFAULT_LOGIN_BY_EMAIL_TEMPLATE: &str =
     include_str!("templates/login_by_email.html");
+const WEBCLIENT_AUTO_SCROLL_MARKER: &str = "data-vocechat-auto-scroll-latest";
+const WEBCLIENT_AUTO_SCROLL_SCRIPT: &str = r#"<script data-vocechat-auto-scroll-latest="1">
+(function () {
+  if (window.__vocechatAutoScrollLatestInstalled) return;
+  window.__vocechatAutoScrollLatestInstalled = true;
+
+  try {
+    if ("scrollRestoration" in window.history) {
+      window.history.scrollRestoration = "manual";
+    }
+  } catch (_) {}
+
+  var currentFeed = null;
+  var currentFeedKey = "";
+  var isInitialPageLoad = true;
+  var cleanupSession = null;
+  var checkScheduled = false;
+
+  function resolveScroller(el) {
+    if (!el) return null;
+    try {
+      var style = window.getComputedStyle(el);
+      var oy = style ? style.overflowY : "";
+      if (
+        oy === "auto" ||
+        oy === "scroll" ||
+        oy === "overlay" ||
+        el.scrollHeight > el.clientHeight
+      ) {
+        return el;
+      }
+    } catch (_) {}
+    var nested = el.querySelector('[data-test-id="virtuoso-scroller"]');
+    return nested || el;
+  }
+
+  function findFeed() {
+    var nodes = document.querySelectorAll('[id^="VOCECHAT_FEED_"]');
+    var fallback = null;
+    for (var i = nodes.length - 1; i >= 0; i--) {
+      var node = nodes[i];
+      if (!fallback) fallback = node;
+      if (node.clientHeight > 0 || node.offsetParent !== null) {
+        return resolveScroller(node);
+      }
+    }
+    if (fallback) return resolveScroller(fallback);
+    var virtuoso = document.querySelector('#CHAT_WRAPPER [data-test-id="virtuoso-scroller"]');
+    return resolveScroller(virtuoso);
+  }
+
+  function stopSession() {
+    if (cleanupSession) {
+      var fn = cleanupSession;
+      cleanupSession = null;
+      fn();
+    }
+  }
+
+  function startSession(feed, isRefreshLoad) {
+    stopSession();
+    if (!feed) return;
+
+    var active = true;
+    var startedAt = Date.now();
+    var lastActivityAt = startedAt;
+    var sawScrollableContent = false;
+    var minActiveMs = isRefreshLoad ? 2500 : 1200;
+    var quietMs = 600;
+    var maxActiveMs = isRefreshLoad ? 6500 : 3500;
+    var rafId = 0;
+    var touchStartY = null;
+    var pointerDown = false;
+    var lastScrollTop = feed.scrollTop;
+    var programmaticUntil = 0;
+
+    function isAtBottom() {
+      return feed.scrollHeight - feed.clientHeight - feed.scrollTop <= 2;
+    }
+
+    function scrollToLatest() {
+      if (!active || !feed.isConnected) return;
+      var maxTop = feed.scrollHeight - feed.clientHeight;
+      if (maxTop > 0) {
+        sawScrollableContent = true;
+        if (maxTop - feed.scrollTop > 1) {
+          programmaticUntil = Date.now() + 120;
+          feed.scrollTop = feed.scrollHeight;
+          lastScrollTop = feed.scrollTop;
+        }
+      }
+    }
+
+    function scheduleScroll(markActivity) {
+      if (!active) return;
+      if (markActivity) lastActivityAt = Date.now();
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(function () {
+        rafId = 0;
+        scrollToLatest();
+      });
+    }
+
+    function onWheel(e) {
+      if (e && e.deltaY < 0) stopSession();
+    }
+
+    function onTouchStart(e) {
+      touchStartY = e && e.touches && e.touches.length ? e.touches[0].clientY : null;
+    }
+
+    function onTouchMove(e) {
+      if (touchStartY === null || !e || !e.touches || !e.touches.length) return;
+      if (e.touches[0].clientY - touchStartY > 8) {
+        stopSession();
+      }
+    }
+
+    function onPointerDown() {
+      pointerDown = true;
+    }
+
+    function onPointerUp() {
+      pointerDown = false;
+    }
+
+    function onScroll() {
+      if (!active) return;
+      var cur = feed.scrollTop;
+      if (pointerDown && Date.now() > programmaticUntil && cur < lastScrollTop - 4) {
+        stopSession();
+        return;
+      }
+      lastScrollTop = cur;
+    }
+
+    function onKeyDown(e) {
+      if (!active || !e) return;
+      var t = e.target;
+      if (
+        t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        e.key === "ArrowUp" ||
+        e.key === "PageUp" ||
+        e.key === "Home" ||
+        (e.key === " " && e.shiftKey)
+      ) {
+        stopSession();
+      }
+    }
+
+    function onScrollToMessage() {
+      stopSession();
+    }
+
+    function onMediaLoad() {
+      scheduleScroll(true);
+    }
+
+    var resizeObserver = null;
+    var observedResizeNodes = typeof WeakSet === "function" ? new WeakSet() : null;
+
+    function observeResizeTarget(el) {
+      if (!resizeObserver || !el || el.nodeType !== 1) return;
+      if (observedResizeNodes) {
+        if (observedResizeNodes.has(el)) return;
+        observedResizeNodes.add(el);
+      }
+      try {
+        resizeObserver.observe(el);
+      } catch (_) {}
+    }
+
+    function observeFeedChildren() {
+      if (!resizeObserver) return;
+      observeResizeTarget(feed);
+      var children = feed.children;
+      for (var i = 0; i < children.length; i++) {
+        observeResizeTarget(children[i]);
+      }
+      var itemList = feed.querySelector('[data-test-id="virtuoso-item-list"]');
+      if (itemList) observeResizeTarget(itemList);
+    }
+
+    if (typeof window.ResizeObserver === "function") {
+      resizeObserver = new window.ResizeObserver(function () {
+        scheduleScroll(true);
+      });
+      observeFeedChildren();
+    }
+
+    var feedMutationObserver = new window.MutationObserver(function () {
+      observeFeedChildren();
+      scheduleScroll(true);
+    });
+    feedMutationObserver.observe(feed, { childList: true, subtree: true });
+
+    feed.addEventListener("wheel", onWheel, { passive: true });
+    feed.addEventListener("touchstart", onTouchStart, { passive: true });
+    feed.addEventListener("touchmove", onTouchMove, { passive: true });
+    feed.addEventListener("pointerdown", onPointerDown, { passive: true });
+    feed.addEventListener("mousedown", onPointerDown, { passive: true });
+    feed.addEventListener("scroll", onScroll, { passive: true });
+    feed.addEventListener("scrollToMessage", onScrollToMessage, true);
+    feed.addEventListener("load", onMediaLoad, true);
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    window.addEventListener("mouseup", onPointerUp, { passive: true });
+    window.addEventListener("pointercancel", onPointerUp, { passive: true });
+    window.addEventListener("keydown", onKeyDown, true);
+
+    var intervalId = window.setInterval(function () {
+      if (!active) return;
+      if (!feed.isConnected) {
+        stopSession();
+        return;
+      }
+      scrollToLatest();
+      var now = Date.now();
+      var elapsed = now - startedAt;
+      var quiet = now - lastActivityAt;
+      if (elapsed >= maxActiveMs) {
+        stopSession();
+        return;
+      }
+      if (sawScrollableContent && elapsed >= minActiveMs && quiet >= quietMs && isAtBottom()) {
+        stopSession();
+      }
+    }, 150);
+
+    cleanupSession = function () {
+      active = false;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      window.clearInterval(intervalId);
+      feedMutationObserver.disconnect();
+      if (resizeObserver) resizeObserver.disconnect();
+      feed.removeEventListener("wheel", onWheel);
+      feed.removeEventListener("touchstart", onTouchStart);
+      feed.removeEventListener("touchmove", onTouchMove);
+      feed.removeEventListener("pointerdown", onPointerDown);
+      feed.removeEventListener("mousedown", onPointerDown);
+      feed.removeEventListener("scroll", onScroll);
+      feed.removeEventListener("scrollToMessage", onScrollToMessage, true);
+      feed.removeEventListener("load", onMediaLoad, true);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("mouseup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+
+    scrollToLatest();
+    scheduleScroll(false);
+  }
+
+  function checkFeed(forceRestart) {
+    var feed = findFeed();
+    if (!feed) {
+      if (currentFeed) {
+        stopSession();
+        currentFeed = null;
+        currentFeedKey = "";
+      }
+      return;
+    }
+    var key = (feed.id || "") + "|" + (window.location.hash || "");
+    if (forceRestart || feed !== currentFeed || key !== currentFeedKey) {
+      currentFeed = feed;
+      currentFeedKey = key;
+      var refreshLoad = isInitialPageLoad;
+      isInitialPageLoad = false;
+      startSession(feed, refreshLoad);
+    }
+  }
+
+  function scheduleCheck(forceRestart) {
+    if (forceRestart) {
+      checkScheduled = false;
+      window.requestAnimationFrame(function () {
+        checkFeed(true);
+      });
+      return;
+    }
+    if (checkScheduled) return;
+    checkScheduled = true;
+    window.requestAnimationFrame(function () {
+      checkScheduled = false;
+      checkFeed(false);
+    });
+  }
+
+  function boot() {
+    var rootObserver = new window.MutationObserver(function () {
+      scheduleCheck(false);
+    });
+    rootObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["id"]
+    });
+    window.addEventListener("hashchange", function () {
+      scheduleCheck(true);
+    });
+    window.addEventListener("popstate", function () {
+      scheduleCheck(true);
+    });
+    checkFeed(true);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot, { once: true });
+  } else {
+    boot();
+  }
+})();
+</script>"#;
+
+fn inject_webclient_auto_scroll(html: &str) -> String {
+    if html.contains(WEBCLIENT_AUTO_SCROLL_MARKER) {
+        return html.to_string();
+    }
+
+    let lower = html.to_ascii_lowercase();
+    if let Some(pos) = lower.rfind("</body>") {
+        let mut out = String::with_capacity(html.len() + WEBCLIENT_AUTO_SCROLL_SCRIPT.len() + 1);
+        out.push_str(&html[..pos]);
+        out.push_str(WEBCLIENT_AUTO_SCROLL_SCRIPT);
+        out.push('\n');
+        out.push_str(&html[pos..]);
+        return out;
+    }
+
+    if let Some(pos) = lower.rfind("</html>") {
+        let mut out = String::with_capacity(html.len() + WEBCLIENT_AUTO_SCROLL_SCRIPT.len() + 1);
+        out.push_str(&html[..pos]);
+        out.push_str(WEBCLIENT_AUTO_SCROLL_SCRIPT);
+        out.push('\n');
+        out.push_str(&html[pos..]);
+        return out;
+    }
+
+    format!("{}\n{}", html, WEBCLIENT_AUTO_SCROLL_SCRIPT)
+}
+
+async fn serve_webclient_index_or_static<E: Endpoint>(
+    next: E,
+    req: Request,
+    wwwroot_dir: PathBuf,
+) -> poem::Result<Response> {
+    let path = req.uri().path();
+    let is_index = matches!(path, "" | "/" | "index.html" | "/index.html");
+    let method = req.method().clone();
+
+    if is_index && (method == Method::GET || method == Method::HEAD) {
+        let index_path = wwwroot_dir.join("index.html");
+        match tokio::fs::read(&index_path).await {
+            Ok(bytes) => {
+                let body_bytes = match String::from_utf8(bytes) {
+                    Ok(html) => inject_webclient_auto_scroll(&html).into_bytes(),
+                    Err(err) => err.into_bytes(),
+                };
+                let content_len = body_bytes.len();
+                let body = if method == Method::HEAD {
+                    Body::empty()
+                } else {
+                    Body::from(body_bytes)
+                };
+                return Ok(Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                    .header(header::CACHE_CONTROL, "no-cache")
+                    .header(header::CONTENT_LENGTH, content_len.to_string())
+                    .body(body));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Response::builder().status(StatusCode::NOT_FOUND).finish());
+            }
+            Err(err) => {
+                tracing::error!(
+                    path = %index_path.display(),
+                    error = %err,
+                    "failed to read web client index.html"
+                );
+                return Err(poem::Error::from_status(StatusCode::INTERNAL_SERVER_ERROR));
+            }
+        }
+    }
+
+    Ok(next.call(req).await?.into_response())
+}
 
 pub async fn run_migrations(db_pool: &SqlitePool) -> Result<()> {
     MIGRATOR.run(db_pool).await?;
@@ -365,12 +768,16 @@ pub async fn create_endpoint(state: State) -> impl Endpoint {
 
     let metrics = TokioMetrics::new();
 
+    let wwwroot_dir = state.config.system.wwwroot_dir();
+    let static_files = poem::endpoint::StaticFilesEndpoint::new(wwwroot_dir.clone())
+        .index_file("index.html")
+        .around(move |next, req: Request| {
+            let wwwroot_dir = wwwroot_dir.clone();
+            async move { serve_webclient_index_or_static(next, req, wwwroot_dir).await }
+        });
+
     Route::new()
-        .nest(
-            "/",
-            poem::endpoint::StaticFilesEndpoint::new(state.config.system.wwwroot_dir())
-                .index_file("index.html"),
-        )
+        .nest("/", static_files)
         .at("/health", poem::endpoint::make_sync(|_| ()))
         .at("/metrics", metrics.exporter())
         .nest("/api/doc", api_service.swagger_ui())
@@ -536,5 +943,96 @@ mod tests {
             .render(&liquid::object!({ "magic_token": "tok999" }))
             .unwrap();
         assert_eq!(rendered_custom, "custom:tok999");
+    }
+
+    #[test]
+    fn test_inject_webclient_auto_scroll_idempotent_and_case_insensitive() {
+        let html = "<!doctype html><html><body><div id=\"root\"></div></BODY></html>";
+        let injected = inject_webclient_auto_scroll(html);
+        assert!(injected.contains(WEBCLIENT_AUTO_SCROLL_MARKER));
+        let script_pos = injected.find(WEBCLIENT_AUTO_SCROLL_MARKER).unwrap();
+        let body_close_pos = injected.find("</BODY>").unwrap();
+        assert!(script_pos < body_close_pos);
+
+        // Second call must not double-inject
+        assert_eq!(inject_webclient_auto_scroll(&injected), injected);
+    }
+
+    #[tokio::test]
+    async fn test_serve_webclient_index_injects_auto_scroll_script() {
+        let tempdir = tempfile::TempDir::new().unwrap();
+        let wwwroot = tempdir.path().join("wwwroot");
+        let assets = wwwroot.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(
+            wwwroot.join("index.html"),
+            "<!doctype html><html><body><div id=\"root\"></div></body></html>",
+        )
+        .unwrap();
+        std::fs::write(assets.join("app.js"), "console.log('ok');").unwrap();
+
+        let config = Config {
+            system: SystemConfig {
+                data_dir: tempdir.path().to_path_buf(),
+                token_expiry_seconds: 60 * 60,
+                refresh_token_expiry_seconds: 60 * 60,
+                magic_token_expiry_seconds: 60 * 15,
+                upload_avatar_limit: 1024 * 1024,
+                send_image_limit: 1024 * 1024,
+                upload_timeout_seconds: 300,
+                file_expiry_days: 0,
+                max_favorite_archives: 100,
+            },
+            network: NetworkConfig {
+                domain: Vec::new(),
+                bind: "127.0.0.1:0".to_string(),
+                tls: None,
+                frontend_url: "http://127.0.0.1:3000".to_string(),
+            },
+            template: Default::default(),
+            users: vec![],
+            webclient_url: None,
+            offical_fcm_config: Default::default(),
+        };
+        let state = create_state(tempdir.path(), Arc::new(config))
+            .await
+            .unwrap();
+        let ep = create_endpoint(state).await;
+        let cli = poem::test::TestClient::new(ep);
+
+        // GET / returns injected index.html with no-cache even with conditional headers
+        let resp = cli
+            .get("/")
+            .header("If-None-Match", "\"stale-etag\"")
+            .send()
+            .await;
+        resp.assert_status_is_ok();
+        resp.assert_header("cache-control", "no-cache");
+        let body = resp.0.into_body().into_string().await.unwrap();
+        assert!(body.contains(WEBCLIENT_AUTO_SCROLL_MARKER));
+        assert!(body.contains("VOCECHAT_FEED_"));
+
+        // GET /index.html also returns injected HTML
+        let resp = cli.get("/index.html").send().await;
+        resp.assert_status_is_ok();
+        let body = resp.0.into_body().into_string().await.unwrap();
+        assert!(body.contains(WEBCLIENT_AUTO_SCROLL_MARKER));
+
+        // HEAD / returns 200 OK with empty body
+        let resp = cli.head("/").send().await;
+        resp.assert_status_is_ok();
+        let body = resp.0.into_body().into_string().await.unwrap();
+        assert!(body.is_empty());
+
+        // Static JS assets are passed through untouched
+        let resp = cli.get("/assets/app.js").send().await;
+        resp.assert_status_is_ok();
+        let js_body = resp.0.into_body().into_string().await.unwrap();
+        assert_eq!(js_body, "console.log('ok');");
+
+        // Missing index.html returns 404
+        std::fs::remove_file(wwwroot.join("index.html")).unwrap();
+        let resp = cli.get("/").send().await;
+        resp.assert_status(StatusCode::NOT_FOUND);
     }
 }
