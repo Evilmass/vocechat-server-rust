@@ -181,6 +181,28 @@ pub async fn create_state(config_path: &Path, config: Arc<Config>) -> Result<Sta
             },
         })
         .await?;
+    if let Some(fcm_client) = state.get_dynamic_config_instance::<FcmConfig>().await {
+        if fcm_client.is_configured() {
+            tracing::info!(
+                project_id = fcm_client.credentials().project_id.as_str(),
+                "FCM push notifications enabled"
+            );
+        } else {
+            tracing::warn!(
+                "FCM is enabled in dynamic config, but Firebase credentials are empty"
+            );
+        }
+    } else if !state.config.offical_fcm_config.project_id.trim().is_empty()
+        && !state.config.offical_fcm_config.private_key.trim().is_empty()
+        && !state.config.offical_fcm_config.client_email.trim().is_empty()
+    {
+        tracing::warn!(
+            project_id = state.config.offical_fcm_config.project_id.as_str(),
+            "FCM is disabled in database config (enabled=0), so VOCECHAT_FCM_* environment credentials are inactive; enable Firebase in admin settings to send FCM push notifications"
+        );
+    } else {
+        tracing::info!("FCM push notifications disabled");
+    }
     state.initialize_dynamic_config::<AgoraConfig>().await?;
     state.initialize_dynamic_config::<LoginConfig>().await?;
 

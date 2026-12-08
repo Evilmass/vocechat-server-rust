@@ -104,7 +104,20 @@ pub(crate) fn build_fcm_message(
     title: &str,
     message: &str,
     data: &impl Serialize,
+    android_tag: Option<&str>,
 ) -> Value {
+    let mut android_notification = serde_json::json!({
+        "channel_id": ANDROID_NOTIFICATION_CHANNEL_ID,
+        "sound": "default",
+        "notification_priority": "PRIORITY_HIGH",
+        "visibility": "PUBLIC",
+        "default_vibrate_timings": true,
+        "default_light_settings": true,
+    });
+    if let Some(tag) = android_tag.map(str::trim).filter(|tag| !tag.is_empty()) {
+        android_notification["tag"] = Value::String(tag.to_string());
+    }
+
     serde_json::json!({
         "message": {
             "notification": {
@@ -115,14 +128,7 @@ pub(crate) fn build_fcm_message(
             "token": device_token,
             "android": {
                 "priority": "HIGH",
-                "notification": {
-                    "channel_id": ANDROID_NOTIFICATION_CHANNEL_ID,
-                    "sound": "default",
-                    "notification_priority": "PRIORITY_HIGH",
-                    "visibility": "PUBLIC",
-                    "default_vibrate_timings": true,
-                    "default_light_settings": true,
-                }
+                "notification": android_notification,
             },
             "apns": {
                 "headers": {
@@ -193,6 +199,18 @@ impl FcmClient {
         message: &str,
         data: &impl Serialize,
     ) -> Result<()> {
+        self.send_with_tag(device_token, title, message, data, None)
+            .await
+    }
+
+    pub async fn send_with_tag(
+        &self,
+        device_token: &str,
+        title: &str,
+        message: &str,
+        data: &impl Serialize,
+        android_tag: Option<&str>,
+    ) -> Result<()> {
         if !self.is_configured() {
             return Err(FcmError::NotConfigured.into());
         }
@@ -210,7 +228,7 @@ impl FcmClient {
             self.credentials.project_id
         );
 
-        let payload = build_fcm_message(device_token, title, message, data);
+        let payload = build_fcm_message(device_token, title, message, data, android_tag);
 
         let resp = self
             .client
@@ -252,7 +270,9 @@ mod tests {
                 "vocechat_server_id": "srv1",
                 "vocechat_from_uid": "2",
                 "vocechat_to_uid": "1",
+                "vocechat_mid": "42",
             }),
+            Some("vocechat_msg_42"),
         );
 
         let message = &payload["message"];
@@ -267,6 +287,7 @@ mod tests {
             message["android"]["notification"]["channel_id"],
             ANDROID_NOTIFICATION_CHANNEL_ID
         );
+        assert_eq!(message["android"]["notification"]["tag"], "vocechat_msg_42");
         assert_eq!(message["android"]["notification"]["sound"], "default");
         assert_eq!(
             message["android"]["notification"]["notification_priority"],
@@ -284,6 +305,11 @@ mod tests {
 
         assert_eq!(message["apns"]["headers"]["apns-priority"], "10");
         assert_eq!(message["apns"]["payload"]["aps"]["sound"], "default");
+
+        let untagged = build_fcm_message("test-token", "Alice", "Hi", &json!({}), None);
+        assert!(untagged["message"]["android"]["notification"]
+            .get("tag")
+            .is_none());
     }
 
     #[test]

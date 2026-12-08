@@ -88,6 +88,8 @@ impl ChatMessageContent {
             }
             "text/markdown" => Some("You have a new message".to_string()),
             "vocechat/file" => Some("You have a new file".to_string()),
+            "vocechat/audio" => Some("You have a new voice message".to_string()),
+            "vocechat/archive" => Some("You have a forwarded message".to_string()),
             _ => None,
         }
     }
@@ -798,8 +800,8 @@ pub async fn send_message(state: &State, mut payload: ChatMessagePayload) -> poe
     let from_uid = payload.from_uid;
     let mid = match payload.target {
         MessageTarget::User(MessageTargetUser { uid }) => {
-            // send notify
-            if let Some(user) = cache.users.get(&payload.from_uid) {
+            // prepare notify before payload is moved into spawn_blocking
+            let notify_plan = if let Some(user) = cache.users.get(&payload.from_uid) {
                 if user.status == UserStatus::Normal {
                     if let Some(notify_message) = payload.notify_message(&cache, &mentions) {
                         let target_user = match cache.users.get(&uid) {
@@ -825,26 +827,26 @@ pub async fn send_message(state: &State, mut payload: ChatMessagePayload) -> poe
                         };
 
                         let key_config = state.key_config.read().await;
-                        let data = serde_json::json!({
-                            "vocechat_server_id": &key_config.server_id,
-                            "vocechat_from_uid": from_uid.to_string(),
-                            "vocechat_to_uid": uid.to_string(),
-                        });
-
-                        send_notify(
-                            state.clone(),
+                        Some((
                             notify_tokens,
                             user.name.clone(),
                             notify_message,
-                            data,
-                        )
-                        .await;
+                            key_config.server_id.clone(),
+                        ))
+                    } else {
+                        None
                     }
+                } else {
+                    None
                 }
+            } else {
+                None
             };
 
+            drop(cache);
+
             // send message
-            tokio::task::spawn_blocking({
+            let mid = tokio::task::spawn_blocking({
                 let state = state.clone();
                 move || {
                     internal_send_message(
@@ -858,7 +860,27 @@ pub async fn send_message(state: &State, mut payload: ChatMessagePayload) -> poe
                 }
             })
             .await
-            .map_err(InternalServerError)??
+            .map_err(InternalServerError)??;
+
+            if let Some((notify_tokens, title, notify_message, server_id)) = notify_plan {
+                let data = serde_json::json!({
+                    "vocechat_server_id": server_id,
+                    "vocechat_from_uid": from_uid.to_string(),
+                    "vocechat_to_uid": uid.to_string(),
+                    "vocechat_mid": mid.to_string(),
+                });
+                send_notify(
+                    state.clone(),
+                    notify_tokens,
+                    title,
+                    notify_message,
+                    data,
+                    Some(format!("vocechat_msg_{}", mid)),
+                )
+                .await;
+            }
+
+            mid
         }
         MessageTarget::Group(MessageTargetGroup { gid }) => {
             let notify_message = payload.notify_message(&cache, &mentions);
@@ -878,16 +900,10 @@ pub async fn send_message(state: &State, mut payload: ChatMessagePayload) -> poe
                 cache.users.keys().copied().collect::<Vec<_>>()
             };
 
-            // send notify
-            if let Some(user) = cache.users.get(&payload.from_uid) {
+            // prepare notify before payload is moved into spawn_blocking
+            let notify_plan = if let Some(user) = cache.users.get(&payload.from_uid) {
                 if let Some(notify_message) = notify_message {
                     let key_config = state.key_config.read().await;
-                    let data = serde_json::json!({
-                        "vocechat_server_id": &key_config.server_id,
-                        "vocechat_from_uid": from_uid.to_string(),
-                        "vocechat_to_gid": gid.to_string(),
-                    });
-
                     let notify_tokens = target_users
                         .iter()
                         .filter_map(|uid| match cache.users.get(uid) {
@@ -914,19 +930,23 @@ pub async fn send_message(state: &State, mut payload: ChatMessagePayload) -> poe
                         .flatten()
                         .collect::<Vec<_>>();
 
-                    send_notify(
-                        state.clone(),
+                    Some((
                         notify_tokens,
                         group.name.clone(),
                         format!("{}: {}", user.name, notify_message),
-                        data,
-                    )
-                    .await;
+                        key_config.server_id.clone(),
+                    ))
+                } else {
+                    None
                 }
-            }
+            } else {
+                None
+            };
+
+            drop(cache);
 
             // send message
-            tokio::task::spawn_blocking({
+            let mid = tokio::task::spawn_blocking({
                 let state = state.clone();
                 move || {
                     internal_send_message(
@@ -940,7 +960,27 @@ pub async fn send_message(state: &State, mut payload: ChatMessagePayload) -> poe
                 }
             })
             .await
-            .map_err(InternalServerError)??
+            .map_err(InternalServerError)??;
+
+            if let Some((notify_tokens, title, notify_message, server_id)) = notify_plan {
+                let data = serde_json::json!({
+                    "vocechat_server_id": server_id,
+                    "vocechat_from_uid": from_uid.to_string(),
+                    "vocechat_to_gid": gid.to_string(),
+                    "vocechat_mid": mid.to_string(),
+                });
+                send_notify(
+                    state.clone(),
+                    notify_tokens,
+                    title,
+                    notify_message,
+                    data,
+                    Some(format!("vocechat_msg_{}", mid)),
+                )
+                .await;
+            }
+
+            mid
         }
     };
 
@@ -953,55 +993,66 @@ async fn send_notify(
     title: String,
     message: String,
     data: impl Serialize + Send + Sync + 'static,
+    android_tag: Option<String>,
 ) {
     let notify_start_time = Instant::now();
     if !notify_tokens.is_empty() {
         let fut = async move {
-            if let Some(fcm_client) = state.get_dynamic_config_instance::<FcmConfig>().await {
-                if !fcm_client.is_configured() {
-                    tracing::warn!("skipping FCM push: Firebase credentials are not configured");
+            let fcm_client = match state.get_dynamic_config_instance::<FcmConfig>().await {
+                Some(client) => client,
+                None => {
+                    tracing::warn!(
+                        "skipping FCM push: FCM is disabled in server dynamic config"
+                    );
                     return;
                 }
+            };
+            if !fcm_client.is_configured() {
+                tracing::warn!("skipping FCM push: Firebase credentials are not configured");
+                return;
+            }
 
-                for token in notify_tokens {
-                    if token.trim().is_empty() {
-                        continue;
-                    }
+            for token in notify_tokens {
+                if token.trim().is_empty() {
+                    continue;
+                }
 
-                    if state.invalid_device_tokens.lock().contains(&token) {
-                        continue;
-                    }
+                if state.invalid_device_tokens.lock().contains(&token) {
+                    continue;
+                }
 
-                    if Instant::now() - notify_start_time > Duration::from_secs(60) {
-                        break;
-                    }
+                if Instant::now() - notify_start_time > Duration::from_secs(60) {
+                    break;
+                }
 
-                    tracing::info!(
-                        device_token = token.as_str(),
-                        message = message.as_str(),
-                        "send notify"
-                    );
-                    if let Err(err) = fcm_client.send(&token, &title, &message, &data).await {
-                        if err
-                            .downcast_ref::<rc_fcm::FcmError>()
-                            .map(|fcm_err| fcm_err.is_invalid_token())
-                            .unwrap_or(false)
-                        {
-                            tracing::warn!(
-                                device_token = token.as_str(),
-                                error = %err,
-                                "device token is invalid/unregistered, skipping future notifications"
-                            );
-                            state.invalid_device_tokens.lock().insert(token);
-                            continue;
-                        }
-
-                        tracing::error!(
+                tracing::info!(
+                    device_token = token.as_str(),
+                    message = message.as_str(),
+                    "send notify"
+                );
+                if let Err(err) = fcm_client
+                    .send_with_tag(&token, &title, &message, &data, android_tag.as_deref())
+                    .await
+                {
+                    if err
+                        .downcast_ref::<rc_fcm::FcmError>()
+                        .map(|fcm_err| fcm_err.is_invalid_token())
+                        .unwrap_or(false)
+                    {
+                        tracing::warn!(
                             device_token = token.as_str(),
                             error = %err,
-                            "failed to send notify with firebase",
+                            "device token is invalid/unregistered, skipping future notifications"
                         );
+                        state.invalid_device_tokens.lock().insert(token);
+                        continue;
                     }
+
+                    tracing::error!(
+                        device_token = token.as_str(),
+                        error = %err,
+                        "failed to send notify with firebase",
+                    );
                 }
             }
         };
@@ -1046,5 +1097,38 @@ mod tests {
         check_like_emoji("❤️", true);
         check_like_emoji("😄", true);
         check_like_emoji("😄❤️", false);
+    }
+
+    #[test]
+    fn test_notify_message_content_types() {
+        let cache = Cache::default();
+        let mentions = HashSet::new();
+
+        let text = ChatMessageContent {
+            properties: None,
+            content_type: "text/plain".to_string(),
+            content: "hello".to_string(),
+        };
+        assert_eq!(text.notify_message(&cache, &mentions).as_deref(), Some("hello"));
+
+        let audio = ChatMessageContent {
+            properties: None,
+            content_type: "vocechat/audio".to_string(),
+            content: "voice.ogg".to_string(),
+        };
+        assert_eq!(
+            audio.notify_message(&cache, &mentions).as_deref(),
+            Some("You have a new voice message")
+        );
+
+        let archive = ChatMessageContent {
+            properties: None,
+            content_type: "vocechat/archive".to_string(),
+            content: "arch-1".to_string(),
+        };
+        assert_eq!(
+            archive.notify_message(&cache, &mentions).as_deref(),
+            Some("You have a forwarded message")
+        );
     }
 }

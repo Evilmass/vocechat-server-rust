@@ -202,7 +202,7 @@ impl CacheUser {
     pub fn is_user_muted(&self, uid: i64) -> bool {
         let now = DateTime::now();
         match self.mute_user.get(&uid) {
-            Some(Some(expired_at)) if expired_at.0 < now.0 => true,
+            Some(Some(expired_at)) if expired_at.0 > now.0 => true,
             Some(None) => true,
             _ => false,
         }
@@ -211,7 +211,7 @@ impl CacheUser {
     pub fn is_group_muted(&self, gid: i64) -> bool {
         let now = DateTime::now();
         match self.mute_group.get(&gid) {
-            Some(Some(expired_at)) if expired_at.0 < now.0 => true,
+            Some(Some(expired_at)) if expired_at.0 > now.0 => true,
             Some(None) => true,
             _ => false,
         }
